@@ -1,0 +1,276 @@
+"""Collective DeepSeek worker. All ranks call the same methods in lockstep."""
+from __future__ import annotations
+
+import time
+
+import numpy as np
+import torch
+
+from .ds41 import (BASE, CAPACITY, ROUNDS, SIZES, PrefixKV, capture_single, model_identity,
+                   open_engine, set_plan, sync, validate, _ring_state, _restore_rings)
+from .ds41_batch import prepare_batch, batch_step
+from .ds41_slots import fork_lane, copy_prefix
+
+
+def controls(pk):
+    """Decode the three packed int32 counters in the native int64 packet."""
+    return pk[..., :2].copy().view("<i4")[..., :3]
+
+
+class _Graph:
+    def __init__(self, owner, graph, packets):
+        self.graph = graph
+        self.packets = packets
+        self.dev = torch.empty((2, *packets.shape), dtype=packets.dtype, device=owner.device)
+        self.host = torch.empty(self.dev.shape, dtype=packets.dtype, pin_memory=True)
+        self.owner = owner
+
+    def enqueue(self, step):
+        e = self.owner
+        i = step % 2
+        self.graph.replay()
+        self.dev[i].copy_(self.packets)
+        e.g_pkt_ready[i].record(e.stream)
+        with torch.npu.stream(e.d2h_stream):
+            e.d2h_stream.wait_event(e.g_pkt_ready[i])
+            self.host[i].copy_(self.dev[i], non_blocking=True)
+            e.g_pkt_copied[i].record(e.d2h_stream)
+
+    def read(self, step):
+        i = step % 2
+        self.owner.g_pkt_copied[i].synchronize()
+        return self.host[i].numpy().copy()
+
+
+def _capture(lanes, mode, shared_embed=True):
+    e = lanes[0]
+    for lane in lanes:
+        set_plan(lane, mode)
+    prepare_batch(lanes)
+    packets = torch.empty((len(lanes), 10), dtype=torch.int64, device=e.device)
+
+    def reset():
+        for lane in lanes:
+            lane._restore_base_1024()
+            lane._seed_graph_state(BASE, lane.base_anchor)
+        sync()
+
+    def step():
+        batch_step(lanes, shared_embed=shared_embed)
+        torch.cat([lane.g_out_pkt for lane in lanes], out=packets.view(-1))
+
+    reset()
+    step()
+    sync()
+    e.reducer.check()
+    reset()
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph, stream=e.stream):
+        step()
+    reset()
+    e.reducer.check()
+    return _Graph(e, graph, packets)
+
+
+class DeepSeekBatch:
+    """Fixed batches, one TP8 process group and one ordered stream per rank.
+
+    A prefill fork owns a private mutable journal until the next admission.
+    Model weights, packed experts and the TP8 transport stay resident.
+    """
+
+    @torch.inference_mode()
+    def __init__(self, engine, cache, singles, sizes=SIZES, batch_mode="tp8", on_capture=None,
+                 *, shared_embed=None, comparison=False):
+        if (not sizes or any(type(b) is not int or b not in SIZES for b in sizes)
+                or cache.engine is not engine or cache.state is not None):
+            raise ValueError("capture before pinning KV, with sizes in 1,2,4,8")
+        self.engine, self.cache = engine, cache
+        self.graphs = {(1, mode): _Graph(engine, g, engine.g_out_pkt.view(1, 10))
+                       for mode, g in singles.items()}
+        self.batch_mode = batch_mode
+        self.lanes = [engine]
+        self.starts = []
+        engine._restore_base_1024()
+        for b in sorted(set(sizes) - {1}):
+            while len(self.lanes) < b:
+                self.lanes.append(fork_lane(engine))
+            use_shared = b >= 4 if shared_embed is None else shared_embed
+            self.graphs[b, batch_mode] = _capture(self.lanes, batch_mode, use_shared)
+            if comparison:
+                self.graphs[b, "alternate"] = _capture(self.lanes, batch_mode, not use_shared)
+            if on_capture:
+                on_capture(b)
+        for lane in self.lanes:
+            set_plan(lane, "tp8")
+
+    def health(self):
+        return self.engine is not None
+
+    def _check(self):
+        if not self.health():
+            raise RuntimeError("worker closed")
+        if torch.npu.current_stream(self.engine.device) != self.engine.stream:
+            raise RuntimeError("must use the graph capture stream")
+
+    @torch.inference_mode()
+    def pin(self, token_ids):
+        self._check()
+        self.starts.clear()
+        return self.cache.extend(token_ids)
+
+    @torch.inference_mode()
+    def prepare(self, prompts, *, reference=None):
+        """Prefill unmatched suffixes. The optional observer runs outside decode."""
+        self._check()
+        e = self.engine
+        b = len(prompts)
+        if (b, self.batch_mode) not in self.graphs:
+            raise ValueError("batch was not captured")
+        for ids in prompts:
+            validate(ids, e.cfg.vocab_size, e.journal.cap)
+        self.starts.clear()
+        hits = [0] * b
+        # Lane zero owns the prefill kernels. Fill it last so the final prefill
+        # cannot overwrite any live lane. Snapshot odd tails before an observer.
+        starts = [None] * b
+        for j in reversed(range(b)):
+            ids = prompts[j]
+            anchor, hits[j] = self.cache.admit(ids)
+            anchor = anchor.clone()
+            pos = BASE + len(ids)
+            if j:
+                copy_prefix(e, self.lanes[j], pos)
+            state = _ring_state(e)
+            tails = [(a, a.tail.clone()) for layer in self.lanes[j].model.layers
+                     if (a := layer.attn).produce and pos % a.r]
+            starts[j] = pos, anchor, state, tails
+            if reference is not None:
+                reference(j, state, pos, anchor)
+        self.starts = starts
+        return hits
+
+    @torch.inference_mode()
+    def reset(self, size=None, mode="auto"):
+        self._check()
+        b = len(self.starts) if size is None else size
+        if not 1 <= b <= len(self.starts):
+            raise ValueError("no prepared batch of this size")
+        if mode == "auto":
+            if b > 1:
+                mode = self.batch_mode
+            else:
+                mode = "rows" if self.starts[0][0] - BASE >= 65536 else "tp8"
+        if (b, mode) not in self.graphs:
+            raise ValueError("plan was not captured")
+        for lane, (pos, anchor, state, tails) in zip(self.lanes[:b], self.starts):
+            _restore_rings(lane, state, pos)
+            for attn, tail in tails:
+                attn.tail = tail.clone()
+            lane._seed_graph_state(pos, anchor)
+        return self.graphs[b, mode]
+
+    @torch.inference_mode()
+    def replay(self, size, steps, mode="auto"):
+        """Fixed-round measurement with the native double-buffered D2H pipeline."""
+        graph = self.reset(size, mode)
+        if steps < 1 or max(s[0] for s in self.starts[:size]) + steps * ROUNDS > self.engine.stop_pos:
+            raise ValueError("speculative rounds exceed KV capacity")
+        sync()
+        packets = []
+        latency = []
+        start = last = time.perf_counter()
+        for j in range(min(2, steps)):
+            graph.enqueue(j)
+        for j in range(steps):
+            packets.append(graph.read(j))
+            now = time.perf_counter()
+            latency.append(1000 * (now - last))
+            last = now
+            if j + 2 < steps:
+                graph.enqueue(j + 2)
+        self.engine.reducer.check()
+        return np.stack(packets), (last - start) * 1000, latency
+
+    @torch.inference_mode()
+    def infer(self, request):
+        """Collective greedy generation. Clip each row at its own EOS and limit."""
+        self._check()
+        ids = request["token_ids"]
+        single = isinstance(ids, list) and ids and isinstance(ids[0], int)
+        prompts = [ids] if single else ids
+        limit = request.get("max_new_tokens", 32)
+        if type(limit) is not int or limit < 1 or not isinstance(prompts, list) or not prompts:
+            raise ValueError("expected prompts and a positive token limit")
+        e = self.engine
+        for p in prompts:
+            # Finished lanes participate until all rows finish. Bound the worst
+            # case if one lane accepts six tokens while another accepts one.
+            reserve = (limit + 4 if len(prompts) == 1 else ROUNDS * (limit - 1)) if limit > 1 else 0
+            validate(p, e.cfg.vocab_size, e.journal.cap, reserve)
+        hits = self.prepare(prompts)
+        graph = self.reset(mode=request.get("plan", "auto"))
+        output = [[] for _ in prompts]
+        done = [False] * len(prompts)
+
+        def append(j, tokens):
+            for t in tokens:
+                if done[j]:
+                    break
+                if t == e.eos_id:
+                    done[j] = True
+                    break
+                output[j].append(int(t))
+                done[j] = len(output[j]) == limit
+
+        cursors = []
+        for j, (pos, anchor, _, _) in enumerate(self.starts):
+            cursors.append(pos)
+            append(j, [int(anchor.item())])
+        launched = step = 0
+        while True:
+            # Queue a second round only when some active row will still need
+            # tokens even at maximum acceptance. Drain lookahead after EOS.
+            while launched - step < 2:
+                pending = launched - step
+                if not any(not ended and len(words) + pending * ROUNDS < limit
+                           for ended, words in zip(done, output)):
+                    break
+                if max(cursors) + (pending + 1) * ROUNDS > e.stop_pos:
+                    raise RuntimeError("insufficient space for speculative round")
+                graph.enqueue(launched)
+                launched += 1
+            if step == launched:
+                break
+            pk = graph.read(step)
+            for j, (cursor, kept, accepted) in enumerate(controls(pk)):
+                if not (1 <= kept <= ROUNDS and accepted == kept - 1 and cursor == cursors[j] + kept):
+                    raise RuntimeError("invalid speculative packet")
+                cursors[j] = int(cursor)
+                append(j, pk[j, 4:4+kept])
+            step += 1
+        e.reducer.check()
+        return dict(token_ids=output[0] if single else output, cache_hits=hits, rounds=step,
+                    backend="ds41")
+
+    def close(self):
+        if self.engine is not None:
+            self.engine.close()
+            self.engine = None
+            self.graphs.clear()
+            self.starts.clear()
+            self.lanes.clear()
+            self.cache = None
+
+
+def create(config):
+    """Run inside each initialized HCCL worker on the matching device."""
+    path = config["model_dir"]
+    e = open_engine(path, config.get("max_seq_len", CAPACITY))
+    try:
+        return DeepSeekBatch(e, PrefixKV(e, model_identity(path)), capture_single(e),
+                             config.get("batch_sizes", SIZES), config.get("batch_mode", "tp8"),
+                             shared_embed=config.get("shared_embed"))
+    except Exception:
+        e.close()
+        raise

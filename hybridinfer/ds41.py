@@ -1,0 +1,275 @@
+"""Full-model DeepSeek-V4.1 TP8 support for a collective HybridInfer worker.
+
+One scheduler owns all eight ranks. Every rank must receive the same requests
+in the same order. The external TPOT41 checkout supplies the model and kernels.
+"""
+from __future__ import annotations
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+import json
+
+import numpy as np
+import torch
+import torch.distributed as dist
+
+
+CAPACITY = 526336
+BASE = 1024
+ROUNDS = 6
+SIZES = (1, 2, 4, 8)
+
+
+def digest(ids):
+    return sha256(np.asarray(ids, dtype="<i4").tobytes()).hexdigest()
+
+
+def validate(ids, vocab, capacity, extra=0):
+    if not ids or any(type(t) is not int or not 0 <= t < vocab for t in ids):
+        raise ValueError("expected a non-empty sequence of valid token IDs")
+    if BASE + len(ids) + extra > capacity - 8:
+        raise ValueError("prompt plus decode exceeds the reserved KV bank")
+
+
+def sync():
+    torch.npu.synchronize()
+    dist.barrier()
+    torch.npu.synchronize()
+
+
+def prefill(e, ids, pos):
+    if not ids or pos != e.model.position or pos + len(ids) > e.stop_pos:
+        raise ValueError("empty, non-contiguous or oversize prefill")
+    x = torch.tensor([ids], dtype=torch.long, device=e.device)
+    return e._prefill_tokens(x, start_pos=pos)
+
+
+def _ring_state(e):
+    return {"rings": e.journal.rings.clone(), "history": e.model.hash.history.clone(),
+            **{f"d{i}": stage.ring.clone() for i, stage in enumerate(e.draft.stages)}}
+
+
+def _restore_rings(e, state, pos):
+    e.journal.rings.copy_(state["rings"])
+    e.model.hash.history.copy_(state["history"])
+    for i, stage in enumerate(e.draft.stages):
+        stage.ring.copy_(state[f"d{i}"])
+    e.model.position = e.model.hash.position = e.draft.position = pos
+    e.model.shared.clear()
+    for layer in e.model.layers:
+        a = layer.attn
+        a.next_pos, a.batch, a.tail = pos, 1, None
+
+
+def _bank(e, pos):
+    for layer in e.model.layers:
+        a = layer.attn
+        if a.produce:
+            for name in ("kv", "keys"):
+                yield f"{name}{a.layer}", getattr(a, name)[:, :pos // a.r]
+
+
+def model_identity(root):
+    """Bind local cache files to the tokenizer, config and weight deployment."""
+    h = sha256(b"hybrid-ds41-kv-v1")
+    root = Path(root)
+    for name in ("tokenizer.json", "inference/config.json"):
+        h.update((root / name).read_bytes())
+    for f in sorted(root.glob("*.safetensors")):
+        st = f.stat()
+        h.update(f"{f.name}:{st.st_size}:{st.st_mtime_ns}".encode())
+    return h.hexdigest()
+
+
+@dataclass
+class PrefixKV:
+    """One pinned append-only prefix per engine, plus rank-local disk snapshots.
+
+    Only the mutable rings need a device copy. Speculative writes and prompt
+    suffixes start beyond the saved even bank boundary. The worker must call
+    invalidate before replacing earlier bank entries.
+    """
+    engine: object
+    identity: str
+    tokens: tuple = ()
+    state: dict | None = None
+    anchor: torch.Tensor | None = None
+
+    def invalidate(self):
+        self.tokens, self.state, self.anchor = (), None, None
+
+    @property
+    def pos(self):
+        return BASE + len(self.tokens)
+
+    def pin(self, ids, anchor=None):
+        pos = BASE + len(ids)
+        e = self.engine
+        if pos % 2 or pos != e.model.position or not ids:
+            raise ValueError("pin requires an even, nonempty prefilled boundary")
+        self.tokens = tuple(ids)
+        self.state = _ring_state(e)
+        self.anchor = None if anchor is None else anchor.clone()
+
+    def match(self, ids):
+        n = len(self.tokens)
+        return n if self.state is not None and tuple(ids[:n]) == self.tokens else 0
+
+    def restore(self):
+        if self.state is None:
+            raise RuntimeError("no pinned prefix")
+        _restore_rings(self.engine, self.state, self.pos)
+
+    def store(self, directory):
+        """Save only occupied rows. Call after pin, outside all timings."""
+        root = Path(directory)
+        root.mkdir(parents=True, exist_ok=True)
+        e = self.engine
+        if self.state is None:
+            raise RuntimeError("no pinned prefix")
+        data = {k: v.to("cpu", copy=True) for k, v in self.state.items()}
+        data.update({k: v.to("cpu", copy=True) for k, v in _bank(e, self.pos)})
+        if self.anchor is not None:
+            data["anchor"] = self.anchor.cpu()
+        target = root / f"prefix-{e.rank}.pt"
+        tmp = target.with_suffix(".part")
+        torch.save(dict(identity=self.identity, rank=e.rank, done=len(self.tokens),
+                        hash=digest(self.tokens), state=data), tmp)
+        tmp.replace(target)
+        sync()
+        if e.rank == 0:
+            ready = root / "ready.json"
+            tmp = ready.with_suffix(".part")
+            tmp.write_text(json.dumps(dict(hash=digest(self.tokens), done=len(self.tokens),
+                                           identity=self.identity)), encoding="utf8")
+            tmp.replace(ready)
+        sync()
+
+    def load(self, directory, ids, *, legacy=False):
+        """Load trusted local snapshots only. Reject a mismatch before writes."""
+        root = Path(directory)
+        e = self.engine
+        if not legacy:
+            receipt = json.loads((root / "ready.json").read_text(encoding="utf8"))
+            if receipt["identity"] != self.identity or receipt["hash"] != digest(ids) or receipt["done"] != len(ids):
+                raise ValueError("unexpected prefill snapshot")
+        data = torch.load(root / f"prefix-{e.rank}.pt", map_location="cpu", weights_only=True)
+        pos = BASE + len(ids)
+        if (not ids or pos % 2 or pos > e.stop_pos or data["done"] != len(ids)
+                or data["hash"] != digest(ids) or
+                (not legacy and (data["identity"] != self.identity or data["rank"] != e.rank))):
+            raise ValueError("KV rank, model or token prefix mismatch")
+        state = data["state"]
+        dst = dict(_bank(e, pos))
+        for name, value in {**_ring_state(e), **dst}.items():
+            if state[name].shape != value.shape or state[name].dtype != value.dtype:
+                raise ValueError("KV shape or dtype mismatch")
+        self.invalidate()
+        for name, value in dst.items():
+            value.copy_(state[name])
+        _restore_rings(e, state, pos)
+        anchor = state.get("anchor")
+        self.pin(ids, None if anchor is None else anchor.to(e.device))
+
+    def extend(self, ids, progress=None):
+        """Compute the missing prefix exactly, in the model's native prefill."""
+        e = self.engine
+        validate(ids, e.cfg.vocab_size, e.journal.cap)
+        if len(ids) % 2:
+            raise ValueError("C2 requires an even prefix boundary")
+        hit = self.match(ids)
+        if hit:
+            self.restore()
+            if hit == len(ids):
+                return hit
+        else:
+            self.invalidate()
+            e._restore_base_1024()
+        for lo in range(hit, len(ids), 4096):
+            hi = min(len(ids), lo + 4096)
+            anchor = prefill(e, ids[lo:hi], BASE + lo)
+            if progress:
+                torch.npu.synchronize()
+                progress(hi)
+        self.pin(ids, anchor)
+        return hit
+
+    def admit(self, ids):
+        """Return anchor and true reused token count. Leave a suffix for prefill."""
+        e = self.engine
+        validate(ids, e.cfg.vocab_size, e.journal.cap)
+        matched = self.match(ids)
+        if matched == len(ids) and self.anchor is not None:
+            self.restore()
+            return self.anchor.clone(), matched
+        if matched and matched < len(ids):
+            self.restore()
+        else:
+            self.invalidate()
+            e._restore_base_1024()
+            matched = 0
+        anchor = prefill(e, ids[matched:], BASE + matched)
+        return anchor, matched
+
+
+def open_engine(model_dir, capacity=CAPACITY):
+    if not dist.is_initialized() or dist.get_world_size() != 8 or dist.get_backend() != "hccl":
+        raise RuntimeError("initialize eight HCCL ranks first")
+    if not 17920 <= capacity <= CAPACITY or capacity % 2048 and capacity != 17920:
+        raise ValueError("unsupported KV capacity")
+    from engine import TPOTEngine
+    from engine.megamla import validate_config
+    from engine.checkpoint import load_config
+    validate_config(load_config(model_dir, max_seq_len=capacity))
+    return TPOTEngine(str(model_dir), max_seq_len=capacity)
+
+
+def set_plan(e, name):
+    """Change only future captures. Existing device graphs are immutable."""
+    if name not in ("tp8", "rows"):
+        raise ValueError("unsupported decode plan")
+    e.indexed_attn.local_variant = 3 if name == "rows" else 0
+    e.indexed_attn.paired = frozenset()
+    e.indexed_attn.wide = False
+
+
+def _capture(e):
+    def reset():
+        e._restore_base_1024()
+        e._seed_graph_state(BASE, e.base_anchor)
+        sync()
+    reset()
+    e._graph_step_body()
+    reset()
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph, stream=e.stream):
+        e._graph_step_body()
+    reset()
+    e.reducer.check()
+    return graph
+
+
+def capture_single(e, *, probe=False):
+    """Capture the local O projection and distributed row scoring variant."""
+    e.indexed_attn.prepare_pairs(e.model, e.reducer)
+    set_plan(e, "rows")
+    graphs = {"tp8": e.npu_graph, "rows": _capture(e)}
+    set_plan(e, "tp8")
+    if probe:
+        # C2 has half as many keys as L24-36. Test limiting communication to
+        # the four longest scans while retaining the original L20 candidates.
+        from copy import copy
+        original = e.indexed_attn
+        split = copy(original)
+        split.local_variant = 3
+        hybrid = copy(original)
+        def fused(hc, attn, *args, **kwargs):
+            impl = split if attn.layer in (24, 28, 32, 36) else original
+            return impl.run_fused_hc(hc, attn, *args, **kwargs)
+        hybrid.run_fused_hc = fused
+        try:
+            e.indexed_attn = hybrid
+            graphs["reindex"] = _capture(e)
+        finally:
+            e.indexed_attn = original
+    return graphs

@@ -2,6 +2,8 @@
 
 面向昇腾的推理引擎实验项目，配套 [HybridRSI](https://github.com/HiC4Sh1e/HybridRSI)。可以在普通 CPU 上做算子、缓存与调度的正确性回归，再在已分配的 NPU 上测试流式解码和图重放。主要指标是每个请求的输出 token 间隔（TPOT）。
 
+完整模型请看 [DeepSeek-V4.1-Flash-1017 八卡后端](benchmarks/DS41.md)。该路径加载真实检查点和外部 TPOT41 昇腾算子，提供独立的请求 KV、前缀复用和固定批量解码。下文的轻量模型数据只适用于 CPU 回归和小模型实验。
+
 默认模型是可复现的随机权重 Transformer，2 层、2 个头、隐藏维度 32、滑窗 32、词表 256。可通过 `EngineConfig(checkpoint=...)` 加载相同架构的可信权重。测试中的 512K 表示处理了 524,288 个输入 token，每个位置只关注局部窗口。生成的 token 用于对照执行结果，不能用来评估语言能力或预测大模型延迟。
 
 [昇腾实测与复现](benchmarks/ASCEND.md) 覆盖六档长度、四档批量、中文和 AgentX 统计回放。在 512K、批量 8 时，保持每 token 回传，保留批次 KV 将图解码的 TPOT 从 0.5712 降至 0.3153 ms。
@@ -77,7 +79,7 @@ python -m hybridrsi optimize ../trial/optimization.json
 
 在已分配的 NPU 上，可将实验副本 `service.json` 中的 `config` 设为 `{"device":"npu:0","graph":true,"packed_decode":true}`，再执行 `smoke`。重启传递模型兼容的 KV 与游标，新进程自行捕获设备图。
 
-## TPOT41 边界
+## 旧版 TPOT41 单请求适配器
 
 [可选适配器](hybridinfer/tpot41_backend.py) 对接独立安装的 [TPOT41](https://github.com/HiC4Sh1e/tpot41/tree/0a3430056ca5e9c3c9a88d3c5df6798c5f154543)。在其原生环境完成算子编译、设备设置与八进程 HCCL 初始化，将其根目录放入模块搜索路径，各 rank 调用 `create({"model_dir": ...})`，再以相同顺序向每个 rank 传递同一请求。调用者负责分词、广播和销毁进程组。适配器拒绝会被截断的输入。
 
