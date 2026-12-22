@@ -10,7 +10,7 @@ from hybridrsi.experiment import evaluate_replays
 
 from .ds41 import BASE, digest
 from .ds41_multi_bench import flags
-from .ds41_runtime import controls
+from .ds41_runtime import controls, single_plan
 
 LENGTHS = (6144, 16384, 65536, 131072, 262144, 524288)
 
@@ -43,11 +43,11 @@ def packets(path, row, size):
     return pk, dt
 
 
-def traces(path, n):
+def traces(path, n, mode="rows"):
     signatures = []
     for rank in range(8):
         tr = [t for t in read(path/f"trace-{rank}.jsonl")
-              if t["pos"] == n + BASE and t["mode"] == "rows"]
+              if t["pos"] == n + BASE and t["mode"] == mode]
         require(len(tr) == 1 and not tr[0]["errors"], "missing or failed fixed-input check")
         h = tr[0]["hashes"]
         require(set(h) == {f"index{i}" for i in (2, 8, 14, 20, 24, 28, 32, 36)} | {"candidates"}
@@ -56,9 +56,27 @@ def traces(path, n):
     require(all(s == signatures[0] for s in signatures), "index hashes differ between ranks")
 
 
-def single(job, events, prompt):
+def single(job, events, prompt, candidate="rows"):
     n = prompt["length"]
-    traces(job, n)
+    if candidate == "auto":
+        plan = single_plan(n)
+        # TP8 is the actual baseline replay paired with the rows candidate.
+        # Keep the measured TP8 latency and leave inferential fields blank.
+        row = single(job, events, prompt, "rows" if plan == "tp8" else plan)
+        if plan == "tp8":
+            row.update(plan=plan, tpot_ms=row["tp8_ms"], gain=0.0, tok_s=1000/row["tp8_ms"],
+                       ci_low=None, ci_high=None, screen=None)
+        return row
+    if candidate == "reindex":
+        job = job / "reindex"
+        events = read(job / "observations.jsonl")
+        inputs = [r for r in events if r["event"] == "prompt" and r["length"] == n]
+        gates = [r for r in events if r["event"] == "gate" and r["length"] == n]
+        require(events[-1]["event"] == "complete" and len(inputs) == len(gates) == 1
+                and gates[0]["passed"] and gates[0]["mode"] == candidate
+                and all(inputs[0][k] == prompt[k] for k in ("input_hash", "anchor", "hits", "hit_rate")),
+                "incomplete or incompatible reindex probe")
+    traces(job, n, candidate)
     rows = [r for r in events if r["event"] == "sample" and r["length"] == n]
     require(len(rows) >= 6 and len(rows) % 2 == 0, "too few resident pairs")
     expected = None
@@ -68,7 +86,7 @@ def single(job, events, prompt):
         for order, row in enumerate(rows[2*i:2*i+2]):
             mode = row["mode"]
             j = (i+order) % 2
-            require(mode == ("tp8", "rows")[j] and row["rep"] == i
+            require(mode == ("tp8", candidate)[j] and row["rep"] == i
                     and row["pattern_ok"] and not row["eos"], "invalid alternation or repeated sequence")
             pk, dt = packets(job/f"{n}-{i}-{mode}.npz", row, 1)
             if expected is None:
@@ -88,7 +106,7 @@ def single(job, events, prompt):
         pairs.append(pair)
     result = evaluate_replays(pairs, {"min_prefix_hit": .95, "max_p95_growth": .05})
     case = result["cases"][0]
-    return dict(length=n, batch=1, hit=prompt["hit_rate"], reps=len(pairs), steps=len(expected),
+    return dict(length=n, batch=1, plan=candidate, hit=prompt["hit_rate"], reps=len(pairs), steps=len(expected),
                 tp8_ms=case["baseline_ms"], tpot_ms=case["candidate_ms"], gain=case["gain"],
                 ci_low=case["paired_ci95"][0], ci_high=case["paired_ci95"][1],
                 screen=result["screen_passed"], tok_s=1000/case["candidate_ms"],
@@ -131,12 +149,13 @@ def batch(job, events, prompt, size):
         if size == 2:
             costs = control
     tpot = mean(costs)
-    return dict(length=n, batch=size, hit=prompt["hit_rate"], reps=len(rows), steps=len(expected),
+    return dict(length=n, batch=size, plan="grouped", hit=prompt["hit_rate"], reps=len(rows), steps=len(expected),
                 tpot_ms=tpot, tok_s=1000*size/tpot, accept=rows[0]["accept"],
                 checked=len(rows)*size*6*len(expected), **extra)
 
 
-def summarize(jobs, lengths=LENGTHS, sizes=(1, 2, 4, 8)):
+def summarize(jobs, lengths=LENGTHS, sizes=(1, 2, 4, 8), candidate="rows"):
+    require(candidate in ("rows", "reindex", "auto"), "unknown candidate")
     results, hashes = {}, {}
     for job in jobs:
         events = read(job/"observations.jsonl")
@@ -168,7 +187,7 @@ def summarize(jobs, lengths=LENGTHS, sizes=(1, 2, 4, 8)):
             require(h and h == hashes.setdefault(n, h), "lane zero input changed")
             if size == 1:
                 require(p["hits"] == n-128 and h == row["input_hash"], "input mismatch")
-                results[key] = single(job, events, p)
+                results[key] = single(job, events, p, candidate)
             else:
                 results[key] = batch(job, events, p, size)
     missing = {(n, b) for n in lengths for b in sizes} - results.keys()
@@ -181,11 +200,12 @@ def main():
     p.add_argument("jobs", nargs="+", type=Path)
     p.add_argument("--lengths", type=int, nargs="+", default=LENGTHS)
     p.add_argument("--sizes", type=int, nargs="+", default=(1, 2, 4, 8))
+    p.add_argument("--candidate", choices=("rows", "reindex", "auto"), default="rows")
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
-    rows = summarize(args.jobs, args.lengths, args.sizes)
+    rows = summarize(args.jobs, args.lengths, args.sizes, args.candidate)
     with args.out.open("w", newline="", encoding="utf8") as f:
-        writer = csv.DictWriter(f, fieldnames="length batch hit reps steps tp8_ms tpot_ms gain ci_low ci_high screen tok_s accept checked shared_embed_gain".split())
+        writer = csv.DictWriter(f, fieldnames="length batch plan hit reps steps tp8_ms tpot_ms gain ci_low ci_high screen tok_s accept checked shared_embed_gain".split())
         writer.writeheader()
         writer.writerows(rows)
 

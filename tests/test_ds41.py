@@ -9,7 +9,7 @@ import torch
 
 from hybridinfer.ds41 import BASE, CAPACITY, PrefixKV, validate
 from hybridinfer.ds41_multi_bench import flags, prompts_for
-from hybridinfer.ds41_runtime import DeepSeekBatch, controls
+from hybridinfer.ds41_runtime import DeepSeekBatch, controls, single_plan
 
 
 def engine():
@@ -39,6 +39,10 @@ def engine():
 
 
 class TestPrefix(unittest.TestCase):
+    def test_single_plan(self):
+        self.assertEqual([single_plan(k * 1024) for k in (6, 16, 64, 128, 256, 512)],
+                         ["tp8", "tp8", "rows", "reindex", "rows", "rows"])
+
     def test_admission_and_suffix_rollback(self):
         e = engine()
         c = PrefixKV(e, "checkpoint")
@@ -86,6 +90,21 @@ class TestPrefix(unittest.TestCase):
         for bad, extra in ((ids, 170*6), ([False], 0), ([-1], 0), ([2], 0), ([], 0)):
             with self.assertRaises(ValueError):
                 validate(bad, 2, CAPACITY, extra)
+
+    def test_replacing_bank_invalidates_prepared_request(self):
+        worker = DeepSeekBatch.__new__(DeepSeekBatch)
+        worker.engine = e = engine()
+        worker._check = lambda: None
+        worker.lanes = [e]
+        worker.starts = []
+        worker.cache = PrefixKV(e, "checkpoint")
+        worker.batch_mode = "tp8"
+        worker.graphs = {(1, "tp8"): object()}
+        worker.cache.extend([1, 2])
+        self.assertEqual(worker.prepare([[1, 2, 3, 4]]), [2])
+        worker.cache.extend([1, 2, 7, 8])
+        with self.assertRaisesRegex(RuntimeError, "bank changed"):
+            worker.reset()
 
     def test_pattern(self):
         tok = NS(encode=lambda s, **kw: NS(ids=list(map(ord, s.split()))))

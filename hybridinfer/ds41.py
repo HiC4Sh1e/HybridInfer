@@ -94,8 +94,10 @@ class PrefixKV:
     tokens: tuple = ()
     state: dict | None = None
     anchor: torch.Tensor | None = None
+    generation: int = 0
 
     def invalidate(self):
+        self.generation += 1
         self.tokens, self.state, self.anchor = (), None, None
 
     @property
@@ -107,6 +109,7 @@ class PrefixKV:
         e = self.engine
         if pos % 2 or pos != e.model.position or not ids:
             raise ValueError("pin requires an even, nonempty prefilled boundary")
+        self.generation += 1
         self.tokens = tuple(ids)
         self.state = _ring_state(e)
         self.anchor = None if anchor is None else anchor.clone()
@@ -149,6 +152,7 @@ class PrefixKV:
         """Load trusted local snapshots only. Reject a mismatch before writes."""
         root = Path(directory)
         e = self.engine
+        validate(ids, e.cfg.vocab_size, e.journal.cap)
         if not legacy:
             receipt = json.loads((root / "ready.json").read_text(encoding="utf8"))
             if receipt["identity"] != self.identity or receipt["hash"] != digest(ids) or receipt["done"] != len(ids):
@@ -160,6 +164,10 @@ class PrefixKV:
                 (not legacy and (data["identity"] != self.identity or data["rank"] != e.rank))):
             raise ValueError("KV rank, model or token prefix mismatch")
         state = data["state"]
+        anchor = state.get("anchor")
+        if anchor is not None and (anchor.shape != (1, 1) or anchor.dtype != torch.long
+                                   or not 0 <= int(anchor.item()) < e.cfg.vocab_size):
+            raise ValueError("invalid snapshot anchor")
         dst = dict(_bank(e, pos))
         for name, value in {**_ring_state(e), **dst}.items():
             if state[name].shape != value.shape or state[name].dtype != value.dtype:
@@ -168,7 +176,6 @@ class PrefixKV:
         for name, value in dst.items():
             value.copy_(state[name])
         _restore_rings(e, state, pos)
-        anchor = state.get("anchor")
         self.pin(ids, None if anchor is None else anchor.to(e.device))
 
     def extend(self, ids, progress=None):
@@ -185,6 +192,7 @@ class PrefixKV:
         else:
             self.invalidate()
             e._restore_base_1024()
+        self.generation += 1
         for lo in range(hit, len(ids), 4096):
             hi = min(len(ids), lo + 4096)
             anchor = prefill(e, ids[lo:hi], BASE + lo)
@@ -208,6 +216,7 @@ class PrefixKV:
             self.invalidate()
             e._restore_base_1024()
             matched = 0
+        self.generation += 1
         anchor = prefill(e, ids[matched:], BASE + matched)
         return anchor, matched
 

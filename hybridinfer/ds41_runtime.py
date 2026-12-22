@@ -17,6 +17,15 @@ def controls(pk):
     return pk[..., :2].copy().view("<i4")[..., :3]
 
 
+def single_plan(length):
+    """Empirical dispatch by user length, excluding the permanent system prefix."""
+    if length < 65536:
+        return "tp8"
+    if 131072 <= length < 262144:
+        return "reindex"
+    return "rows"
+
+
 class _Graph:
     def __init__(self, owner, graph, packets):
         self.graph = graph
@@ -148,6 +157,7 @@ class DeepSeekBatch:
             if reference is not None:
                 reference(j, state, pos, anchor)
         self.starts = starts
+        self.prepared_generation = self.cache.generation
         return hits
 
     @torch.inference_mode()
@@ -156,11 +166,15 @@ class DeepSeekBatch:
         b = len(self.starts) if size is None else size
         if not 1 <= b <= len(self.starts):
             raise ValueError("no prepared batch of this size")
+        if self.prepared_generation != self.cache.generation:
+            raise RuntimeError("prefix bank changed, prepare the batch again")
         if mode == "auto":
             if b > 1:
                 mode = self.batch_mode
             else:
-                mode = "rows" if self.starts[0][0] - BASE >= 65536 else "tp8"
+                mode = single_plan(self.starts[0][0] - BASE)
+                if mode == "reindex" and (1, mode) not in self.graphs:
+                    mode = "rows"
         if (b, mode) not in self.graphs:
             raise ValueError("plan was not captured")
         for lane, (pos, anchor, state, tails) in zip(self.lanes[:b], self.starts):
@@ -268,7 +282,8 @@ def create(config):
     path = config["model_dir"]
     e = open_engine(path, config.get("max_seq_len", CAPACITY))
     try:
-        return DeepSeekBatch(e, PrefixKV(e, model_identity(path)), capture_single(e),
+        singles = capture_single(e, probe=config.get("capture_reindex", True))
+        return DeepSeekBatch(e, PrefixKV(e, model_identity(path)), singles,
                              config.get("batch_sizes", SIZES), config.get("batch_mode", "tp8"),
                              shared_embed=config.get("shared_embed"))
     except Exception:
