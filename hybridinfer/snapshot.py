@@ -49,6 +49,7 @@ class _RestoredState:
 
     def install(self, engine):
         # A single-owner worker runs no request callbacks during the swap.
+        engine._packed = None
         engine._active = self.active
         engine.pages = self.pages
         engine.prefixes = self.prefixes

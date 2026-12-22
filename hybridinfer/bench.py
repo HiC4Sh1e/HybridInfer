@@ -40,6 +40,7 @@ def parse_args(argv=None):
     p.add_argument("--device", default="cpu")
     p.add_argument("--dtype", default="auto", choices=("auto", "float32", "float16", "bfloat16"))
     p.add_argument("--graph", action="store_true", help="capture the Ascend decode operation")
+    p.add_argument("--packed", action="store_true", help="retain batched KV between decode calls")
     p.add_argument("--prefill-chunk", type=int, default=1024)
     p.add_argument("--decode-tokens", type=int, default=32, help="per request excluding TTFT token")
     p.add_argument("--decode-block", type=int, default=1, help="tokens per host result transfer")
@@ -204,7 +205,7 @@ def _measure(engine, prompts, hits, expected, output_lengths, a):
 
 def run(a):
     config = EngineConfig(device=a.device, dtype=a.dtype, prefill_chunk=a.prefill_chunk, seed=a.seed)
-    engine = Engine(config)
+    engine = Engine(config, packed_decode=a.packed)
     prime_ms, results, samples = [], [], []
     try:
         if a.graph:
@@ -232,7 +233,7 @@ def run(a):
         digest = sha256("".join(r["output_digest"] for r in results).encode()).hexdigest()
         return dict(schema_version=1, model="LocalDecoder", device=a.device,
                     dtype=str(engine.dtype), seed=a.seed, engine_config=asdict(config),
-                    torch_version=torch.__version__, graph=a.graph,
+                    torch_version=torch.__version__, graph=a.graph, packed_decode=a.packed,
                     graph_captures=getattr(engine.decode_fn, "captures", 0),
                     graph_replays=getattr(engine.decode_fn, "replays", 0),
                     graph_eager_calls=getattr(engine.decode_fn, "eager_calls", 0),

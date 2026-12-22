@@ -15,7 +15,7 @@ class Engine:
     output order is active_ids order. step() returns prefill's anchor for each
     newly admitted row while existing rows advance in one decode batch.
     """
-    def __init__(self, config: EngineConfig | None = None):
+    def __init__(self, config: EngineConfig | None = None, *, packed_decode: bool = False):
         self.config = cfg = config or EngineConfig()
         self.device, self.dtype = cfg.resolve()
         self.model = LocalDecoder(cfg).to(device=self.device, dtype=self.dtype).eval()
@@ -23,10 +23,13 @@ class Engine:
         self.pages = WindowPages(cfg, self.device, self.dtype)
         self.prefixes = PrefixStore(cfg.prefix_capacity, self.pages)
         self._active = {}
+        self.packed_decode = packed_decode
+        self._packed = None
         self._closed = False
         self._serial = 0
         self._counters = dict(prime_tokens=0, prefill_tokens=0, prefix_hits=0,
-                              sampled_tokens=0, decode_tokens=0, decode_batches=0)
+                              sampled_tokens=0, decode_tokens=0, decode_batches=0,
+                              packed_reuses=0, packed_flushes=0)
 
     @property
     def active_ids(self):
@@ -126,11 +129,29 @@ class Engine:
         self.reset()
         return self.admit(prompts)
 
+    @torch.inference_mode()
+    def _flush_packed(self):
+        # Dirty rows own private pages. Prefix readers never see pending KV.
+        if self._packed is not None:
+            previous, _, states, _ = self._packed
+            for cur, state in zip(previous, states.unbind()):
+                self.pages.data[cur.page].copy_(state)
+            self._packed = None
+            self._counters["packed_flushes"] += 1
+
     def _advance(self, rows, count):
-        states = torch.stack([self.pages.data[r.page] for r in rows])
-        valid = torch.tensor([min(r.length,self.config.window) for r in rows],
-                             dtype=torch.long, device=self.device)
-        ids = torch.stack([r.anchor for r in rows])
+        # Only reuse buffers that belong to exactly the same ordered cursors.
+        if (self.packed_decode and self._packed is not None
+                and len(rows) == len(self._packed[0])
+                and all(a is b for a, b in zip(rows, self._packed[0]))):
+            _, ids, states, valid = self._packed
+            self._counters["packed_reuses"] += 1
+        else:
+            self._flush_packed()
+            states = torch.stack([self.pages.data[r.page] for r in rows])
+            valid = torch.tensor([min(r.length,self.config.window) for r in rows],
+                                 dtype=torch.long, device=self.device)
+            ids = torch.stack([r.anchor for r in rows])
         if hasattr(self.decode_fn, "decode_many"):
             generated, states, valid = self.decode_fn.decode_many(ids, states, valid, count)
         else:
@@ -140,11 +161,21 @@ class Engine:
                 # Device graph adapters can reuse output storage on replay.
                 tokens.append(ids.clone() if count > 1 else ids)
             generated = tokens[0][:, None] if count == 1 else torch.stack(tokens, dim=1)
-        for i, cur in enumerate(rows):
-            cur.page = self.pages.writable(cur.page)
-            self.pages.data[cur.page].copy_(states[i])
-            cur.anchor = generated[i, -1].clone()
-            cur.length += count
+        if self.packed_decode:
+            # Both built-in backends return owned outputs. Only retain one
+            # contiguous token per row, even after a long block request.
+            ids = generated[:, -1].clone()
+            for cur, token in zip(rows, ids.unbind()):
+                cur.page = self.pages.writable(cur.page)
+                cur.anchor = token
+                cur.length += count
+            self._packed = (tuple(rows), ids, states, valid)
+        else:
+            for i, cur in enumerate(rows):
+                cur.page = self.pages.writable(cur.page)
+                self.pages.data[cur.page].copy_(states[i])
+                cur.anchor = generated[i, -1].clone()
+                cur.length += count
         self._counters["decode_tokens"] += len(rows)*count
         self._counters["decode_batches"] += count
         return generated
@@ -177,10 +208,12 @@ class Engine:
         return [row[0] for row in self.decode(1)]
 
     def release(self, request_id):
+        self._flush_packed()
         cur = self._active.pop(request_id)
         self.pages.drop(cur.page)
 
     def reset(self):
+        self._packed = None
         for cur in self._active.values():
             self.pages.drop(cur.page)
         self._active.clear()
@@ -191,6 +224,7 @@ class Engine:
     def export_state(self):
         from .snapshot import export_state
         self._require_open()
+        self._flush_packed()
         return export_state(self)
 
     def import_state(self, state):

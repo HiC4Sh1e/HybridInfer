@@ -4,6 +4,8 @@
 
 默认模型是可复现的随机权重 Transformer，2 层、2 个头、隐藏维度 32、滑窗 32、词表 256。可通过 `EngineConfig(checkpoint=...)` 加载相同架构的可信权重。测试中的 512K 表示处理了 524,288 个输入 token，每个位置只关注局部窗口。生成的 token 用于对照执行结果，不能用来评估语言能力或预测大模型延迟。
 
+[昇腾实测与复现](benchmarks/ASCEND.md) 覆盖六档长度、四档批量、中文和 AgentX 统计回放。在 512K、批量 8 时，保持每 token 回传，保留批次 KV 将图解码的 TPOT 从 0.5712 降至 0.3153 ms。
+
 ## 快速验证
 
 在 Python 3.10 以上、已有兼容 PyTorch 的环境运行。使用昇腾时还需匹配的驱动、CANN 和 torch_npu。
@@ -50,6 +52,16 @@ python -m hybridinfer.bench --device npu:0 --graph --decode-block 8 --output res
 
 默认重复输入覆盖 6K、16K、64K、128K、256K、512K 与批量 1、2、4、8。预热前缀目标 96%，报告实际命中数与建缓存开销。先单独计首 token，稳态 TPOT 包含同步和主机取回结果。每条请求对照同模型同精度的独立即时执行。详见 [测试及 AgentX 回放](benchmarks/README.md)。
 
+### 保留同一批次的 KV
+
+设置 `Engine(config, packed_decode=True)` 或添加 `--packed` 后，引擎可把按批拼接的 KV、长度和 token 保留到下次解码，避免每一步重建张量与逐请求写回。仅当请求对象和顺序都相同时复用。旧批次在换批、释放或导出状态时写回私有页，重置时直接丢弃。多保留一批设备状态会增加峰值内存。新后端需保证返回的状态在下次执行前有效，且不会被原地覆盖。
+
+```bash
+python -m hybridinfer.bench --device npu:0 --graph --packed --output results/packed.json
+```
+
+对照时使用相同的 `--decode-block`、输入、数据类型和输出数量。报告的 `engine_stats.packed_reuses` 和 `packed_flushes` 分别统计复用和写回次数。默认保持关闭。对应的两阶段实验计划可从 [HybridRSI](https://github.com/HiC4Sh1e/HybridRSI/tree/main/examples) 生成。
+
 ## 通过 HybridRSI 建立可迭代工程
 
 将两个仓库放在同一父目录，从 HybridRSI 生成独立实验副本。只在信任其内容时运行实验计划。
@@ -62,6 +74,8 @@ python -m hybridrsi optimize ../trial/optimization.json
 ```
 
 [适配器](hybridinfer/adapter.py) 支持本地请求、健康检查和状态交接。可在实验副本中改变实现并按相同输入和精度复测。不要将热更新控制通道暴露到公网。
+
+在已分配的 NPU 上，可将实验副本 `service.json` 中的 `config` 设为 `{"device":"npu:0","graph":true,"packed_decode":true}`，再执行 `smoke`。重启传递模型兼容的 KV 与游标，新进程自行捕获设备图。
 
 ## TPOT41 边界
 

@@ -15,6 +15,8 @@ python -m hybridinfer.bench --case chinese --lengths 36 --batches 1,2,4,8 --outp
 - 合成例默认用 `ceil(0.96 × length)` 个 token 提前实际计算前缀，至少留一个 token 给在线预填。长度从小到大运行，增长时复用旧前缀。每个长度的不同批次共用缓存。可指定 `--prefix-hit-rate 0` 做冷启动对照。程序逐请求校验引擎返回的实际命中数。
 - `--prefill-chunk` 默认为 1024，可设为 512 等数值做等价实验。输出摘要、命中率和计时范围可供 HybridRSI 对照。参数变化不会自动判定优化生效。
 
+设备性能和计时边界见 [昇腾解码实验](ASCEND.md)。
+
 ## AgentX 多批次用例
 
 采用 [RSInfer 在 exp/agentx-opt 分支使用的数据集](https://github.com/open-agent-infra/RSInfer/blob/4d3b5570aa96be18ed9849003192193f96319b24/tests/gpu/ds1017_bench/README_zh.md)。[SemiAnalysis 的 Weka 256K 轨迹](https://huggingface.co/datasets/semianalysisai/cc-traces-weka-062126-256k/tree/8fecd2fc56694469f758f0afbbb6335ad3043740) 标记为 Apache-2.0。原始文件放在仓库外，约 569 MB。提取器校验固定版本的 SHA-256，报告仅包含统计值。
