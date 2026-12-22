@@ -1,0 +1,70 @@
+# HybridInfer
+
+面向昇腾的推理引擎实验项目，配套 [HybridRSI](https://github.com/HiC4Sh1e/HybridRSI)。可以在普通 CPU 上做算子、缓存与调度的正确性回归，再在已分配的 NPU 上测试流式解码和图重放。主要指标是每个请求的输出 token 间隔（TPOT）。
+
+默认模型是可复现的随机权重 Transformer，2 层、2 个头、隐藏维度 32、滑窗 32、词表 256。可通过 `EngineConfig(checkpoint=...)` 加载相同架构的可信权重。测试中的 512K 表示处理了 524,288 个输入 token，每个位置只关注局部窗口。生成的 token 用于对照执行结果，不能用来评估语言能力或预测大模型延迟。
+
+## 快速验证
+
+在 Python 3.10 以上、已有兼容 PyTorch 的环境运行。使用昇腾时还需匹配的驱动、CANN 和 torch_npu。
+
+```bash
+python -m pip install -e .
+python -m unittest discover -s tests -v
+python -m hybridinfer.bench --lengths 6K --batches 1,2,4,8 --output results/smoke.json
+```
+
+```python
+from hybridinfer import Engine, EngineConfig, ContinuousBatcher
+
+engine = Engine(EngineConfig(max_batch_size=2))
+try:
+    engine.prime([1, 2, 3])
+    queue = ContinuousBatcher(engine)
+    for rid, length in enumerate([2, 4, 3]):
+        queue.submit(rid, [1, 2, 3, 10 + rid], max_new_tokens=length)
+    while queue.busy:
+        for event in queue.tick():
+            print(event.request_id, event.token_id, event.finish_reason)
+    print(engine.stats())
+finally:
+    engine.close()
+```
+
+- 每个引擎由一个调度器串行操作。每次 `tick()` 将已准入请求组成一个批次，生成一个 token，遇到 EOS、取消或达到预算就回收空位。下一次会吸收新请求。
+- `prime` 真正计算前缀并保存窗口 KV 和首个候选 token。后续按完整 token 字节匹配最长前缀，共享只读页并在首次分叉写入时分配新页。未命中部分按长度分组做分块预填。前缀键仍占用主机内存。
+- `Engine.export_state()` 保存活跃序列、共享页、前缀与模型指纹。使用连续批处理时调用 `queue.export_state()`，一并保留队列、剩余输出预算和 EOS。用新实例的 `import_state` 在解码边界恢复。快照包含输入与 KV，只能在受信任的本地进程之间传递。不要上传快照或真实用户数据。
+
+## 昇腾对照
+
+以下命令均在完成设备分配后执行。将 `npu:0` 改为分配到的逻辑编号。设置 `HYBRIDINFER_TEST_NPU=npu:0` 可额外执行图重放和快照对照单测。
+
+```bash
+python -m hybridinfer.bench --device npu:0 --output results/eager.json
+python -m hybridinfer.bench --device npu:0 --graph --output results/graph.json
+python -m hybridinfer.bench --device npu:0 --decode-block 8 --output results/eager-8.json
+python -m hybridinfer.bench --device npu:0 --graph --decode-block 8 --output results/graph-8.json
+```
+
+`enable_graph(engine)` 位于 [ascend_graph.py](hybridinfer/ascend_graph.py)。它按流、张量形状、类型和解码步数缓存 NPUGraph，默认最多 16 个，超限走普通执行并计数。图外负责缓存页归属和结果回传。每次返回前复制图输出以隔离后续重放。流式模式每个 token 回传一次，固定步长 8 的模式在设备内串行生成后一次回传，只能比较同等回传粒度。需要逐 token 处理 EOS 或取消时使用单步。
+
+默认重复输入覆盖 6K、16K、64K、128K、256K、512K 与批量 1、2、4、8。预热前缀目标 96%，报告实际命中数与建缓存开销。先单独计首 token，稳态 TPOT 包含同步和主机取回结果。每条请求对照同模型同精度的独立即时执行。详见 [测试及 AgentX 回放](benchmarks/README.md)。
+
+## 通过 HybridRSI 建立可迭代工程
+
+将两个仓库放在同一父目录，从 HybridRSI 生成独立实验副本。只在信任其内容时运行实验计划。
+
+```bash
+cd ../HybridRSI
+python -m hybridrsi init ../trial --engine ../HybridInfer
+python -m hybridrsi smoke ../trial
+python -m hybridrsi optimize ../trial/optimization.json
+```
+
+[适配器](hybridinfer/adapter.py) 支持本地请求、健康检查和状态交接。可在实验副本中改变实现并按相同输入和精度复测。不要将热更新控制通道暴露到公网。
+
+## TPOT41 边界
+
+[可选适配器](hybridinfer/tpot41_backend.py) 对接独立安装的 [TPOT41](https://github.com/HiC4Sh1e/tpot41/tree/0a3430056ca5e9c3c9a88d3c5df6798c5f154543)。在其原生环境完成算子编译、设备设置与八进程 HCCL 初始化，将其根目录放入模块搜索路径，各 rank 调用 `create({"model_dir": ...})`，再以相同顺序向每个 rank 传递同一请求。调用者负责分词、广播和销毁进程组。适配器拒绝会被截断的输入。
+
+该路径保留原引擎的单请求限制，只做接口桥接。它不具备上述小模型的批处理、快照和 512K 输入加输出的能力。本仓库不分发外部算子、权重或原始数据。参见 [演进记录](EVOLUTION.md)。

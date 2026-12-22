@@ -1,0 +1,217 @@
+"""Single-owner, continuous-batch runtime with explicit prompt admission."""
+from collections import defaultdict
+from typing import Sequence
+
+import torch
+
+from .cache import Cursor, PrefixStore, WindowPages, encode_ids
+from .model import EngineConfig, LocalDecoder
+
+
+class Engine:
+    """Own a local causal decoder, immutable prefix pages and active rows.
+
+    Calls are synchronous and must be serialized by the hosting worker. The
+    output order is active_ids order. step() returns prefill's anchor for each
+    newly admitted row while existing rows advance in one decode batch.
+    """
+    def __init__(self, config: EngineConfig | None = None):
+        self.config = cfg = config or EngineConfig()
+        self.device, self.dtype = cfg.resolve()
+        self.model = LocalDecoder(cfg).to(device=self.device, dtype=self.dtype).eval()
+        self.decode_fn = self.model.decode
+        self.pages = WindowPages(cfg, self.device, self.dtype)
+        self.prefixes = PrefixStore(cfg.prefix_capacity, self.pages)
+        self._active = {}
+        self._closed = False
+        self._serial = 0
+        self._counters = dict(prime_tokens=0, prefill_tokens=0, prefix_hits=0,
+                              sampled_tokens=0, decode_tokens=0, decode_batches=0)
+
+    @property
+    def active_ids(self):
+        return tuple(self._active)
+
+    def _require_open(self):
+        if self._closed:
+            raise RuntimeError("engine has been closed")
+
+    def synchronize(self):
+        if self.device.type != "cpu":
+            getattr(torch, self.device.type).synchronize(self.device)
+
+    def _extend(self, items):
+        # Prompts in a bucket have the same number of missing tokens. Their
+        # cached histories need not have the same absolute position.
+        histories, valid, chunks = [], [], []
+        for key, hit in items:
+            count = hit.length if hit else 0
+            chunks.append(key[4*count:])
+            valid.append(min(self.config.window, count))
+            histories.append(self.pages.data[hit.page] if hit else None)
+        if any(h is not None for h in histories):
+            zero = torch.zeros_like(self.pages.data[0])
+            states = torch.stack([zero if h is None else h for h in histories])
+        else:
+            states = self.pages.data.new_zeros((len(items), *self.pages.data.shape[1:]))
+        lens = torch.tensor(valid, device=self.device, dtype=torch.long)
+        raw = bytearray(b"".join(chunks))
+        ids = torch.frombuffer(raw, dtype=torch.int32).view(len(items), -1).long().to(self.device)
+        for part in ids.split(self.config.prefill_chunk, dim=1):
+            hidden, states, lens = self.model.prefill(part, states, lens)
+        return states, self.model.predict(hidden)
+
+    @torch.inference_mode()
+    def prime(self, token_ids: Sequence[int]) -> int:
+        """Install a reusable snapshot. Its whole missing suffix is computed."""
+        self._require_open()
+        key = encode_ids(token_ids, self.config)
+        hit = self.prefixes.match(key)
+        count = len(key)//4
+        if hit is None or hit.length != count:
+            states, anchors = self._extend([(key, hit)])
+            self.prefixes.add(key, states[0], anchors[0])
+            self._counters["prime_tokens"] += count - (hit.length if hit else 0)
+        return count
+
+    @torch.inference_mode()
+    def admit(self, prompts, request_ids=None, *, cache_prompts=False):
+        """Return hits from earlier calls. Optionally retain this batch's prompts."""
+        self._require_open()
+        prompts = list(prompts)
+        size = len(prompts)
+        if not size or len(self._active)+size > self.config.max_batch_size:
+            raise ValueError("empty batch or admission capacity exceeded")
+        if request_ids is None:
+            request_ids = []
+            while len(request_ids)<size:
+                self._serial += 1
+                if self._serial not in self._active:
+                    request_ids.append(self._serial)
+        request_ids = list(request_ids)
+        if len(request_ids)!=size or len(set(request_ids))!=size or self._active.keys() & set(request_ids):
+            raise ValueError("request IDs must be unique and match the batch size")
+        keys = [encode_ids(ids, self.config) for ids in prompts]
+        hits = [self.prefixes.match(key) for key in keys]
+        counts = [h.length if h else 0 for h in hits]
+        buckets = defaultdict(list)
+        fresh = {}
+        try:
+            for i, (key, hit) in enumerate(zip(keys, hits)):
+                missing = len(key)//4-counts[i]
+                if missing:
+                    buckets[missing].append(i)
+                else:
+                    fresh[i] = Cursor(self.pages.share(hit.page), hit.length, hit.anchor)
+            for indices in buckets.values():
+                states, anchors = self._extend([(keys[i],hits[i]) for i in indices])
+                for j, i in enumerate(indices):
+                    page = self.pages.acquire()
+                    fresh[i] = Cursor(page, len(keys[i])//4, anchors[j])
+                    self.pages.data[page].copy_(states[j])
+            if cache_prompts:
+                for i, key in enumerate(keys):
+                    self.prefixes.remember(key, fresh[i])
+        except Exception:
+            for cur in fresh.values():
+                self.pages.drop(cur.page)
+            raise
+        self._active.update((rid, fresh[i]) for i, rid in enumerate(request_ids))
+        self._counters["prefix_hits"] += sum(counts)
+        self._counters["prefill_tokens"] += sum(len(k)//4 for k in keys)-sum(counts)
+        return counts
+
+    def prefill(self, prompts):
+        """Start a fresh batch. Use admit() to add to a running batch."""
+        self.reset()
+        return self.admit(prompts)
+
+    def _advance(self, rows, count):
+        states = torch.stack([self.pages.data[r.page] for r in rows])
+        valid = torch.tensor([min(r.length,self.config.window) for r in rows],
+                             dtype=torch.long, device=self.device)
+        ids = torch.stack([r.anchor for r in rows])
+        if hasattr(self.decode_fn, "decode_many"):
+            generated, states, valid = self.decode_fn.decode_many(ids, states, valid, count)
+        else:
+            tokens = []
+            for _ in range(count):
+                ids, states, valid = self.decode_fn(ids, states, valid)
+                # Device graph adapters can reuse output storage on replay.
+                tokens.append(ids.clone() if count > 1 else ids)
+            generated = tokens[0][:, None] if count == 1 else torch.stack(tokens, dim=1)
+        for i, cur in enumerate(rows):
+            cur.page = self.pages.writable(cur.page)
+            self.pages.data[cur.page].copy_(states[i])
+            cur.anchor = generated[i, -1].clone()
+            cur.length += count
+        self._counters["decode_tokens"] += len(rows)*count
+        self._counters["decode_batches"] += count
+        return generated
+
+    @torch.inference_mode()
+    def decode(self, count: int):
+        """Produce [batch, count] token IDs with a single result transfer."""
+        self._require_open()
+        rows = list(self._active.values())
+        if not rows or type(count) is not int or count < 1:
+            raise ValueError("need active requests and a positive output count")
+        if any(r.length + count - int(r.fresh) > self.config.max_seq_len for r in rows):
+            raise ValueError("context length exceeded")
+        first = []
+        if any(r.fresh for r in rows):
+            existing = [r for r in rows if not r.fresh]
+            if existing:
+                self._advance(existing,1)
+            first.append(torch.stack([r.anchor for r in rows])[:,None])
+            for r in rows:
+                r.fresh = False
+            count -= 1
+        if count:
+            first.append(self._advance(rows,count))
+        result = first[0] if len(first)==1 else torch.cat(first,dim=1)
+        self._counters["sampled_tokens"] += result.numel()
+        return result.cpu().tolist()
+
+    def step(self):
+        return [row[0] for row in self.decode(1)]
+
+    def release(self, request_id):
+        cur = self._active.pop(request_id)
+        self.pages.drop(cur.page)
+
+    def reset(self):
+        for cur in self._active.values():
+            self.pages.drop(cur.page)
+        self._active.clear()
+
+    def clear_prefixes(self):
+        self.prefixes.clear()
+
+    def export_state(self):
+        from .snapshot import export_state
+        self._require_open()
+        return export_state(self)
+
+    def import_state(self, state):
+        from .snapshot import import_state
+        self._require_open()
+        return import_state(self, state)
+
+    def stats(self):
+        return dict(self._counters, active=len(self._active), prefixes=len(self.prefixes.entries),
+                    prefix_evictions=self.prefixes.evictions, kv_page_bytes=self.pages.data[0].nbytes,
+                    kv_pages=self.pages.capacity, free_pages=len(self.pages.free),
+                    kv_references=sum(self.pages.refs), private_writes=self.pages.copies,
+                    backend=self.device.type, dtype=str(self.dtype))
+
+    def health(self):
+        return (not self._closed and
+                sum(self.pages.refs)==len(self._active)+len(self.prefixes.entries))
+
+    def close(self):
+        if not self._closed:
+            self.reset()
+            self.clear_prefixes()
+            self.synchronize()
+            self._closed=True
