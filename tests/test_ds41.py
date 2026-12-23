@@ -163,6 +163,10 @@ class TestPrefix(unittest.TestCase):
         w.cache.extend([5,6])
         with self.assertRaisesRegex(ValueError, "stale prefix"):
             w.infer(request)
+        w.pin([1,2])
+        self.assertFalse(w.resident or w._prefix_ids or w._pinned_tokens)
+        with self.assertRaisesRegex(ValueError, "stale prefix"):
+            w.infer(request)
 
     def test_graph_chunk_selection(self):
         from hybridinfer.ds41_runtime import create

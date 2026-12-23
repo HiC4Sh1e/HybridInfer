@@ -34,7 +34,7 @@ def launch():
     try:
         root = Path(os.environ["DS41_MODEL"])
         capability = None
-        if os.getenv("DS41_STAGE") == "pages":
+        if os.getenv("DS41_STAGE") in ("pages", "page_sweep"):
             from .ds41_vmm import probe
             capability = probe(torch.device("npu", rank))
             megamla.record("vmm", **capability)
@@ -93,6 +93,9 @@ def run(e, bench, cache):
     if bench.STEPS < 1 or bench.REPS < 3 or BASE + max(lengths) + 6 * max(bench.STEPS, 6) > e.stop_pos:
         raise ValueError("unsafe number of verification rounds or insufficient repetitions")
     stage = os.getenv("DS41_STAGE", "single")
+    if stage == "page_sweep":
+        from .ds41_page_sweep import run
+        return run(e, bench, cache, graphs, root, lengths)
     if stage == "pages":
         from .ds41_page_bench import run
         return run(e, bench, cache, graphs, root, lengths)

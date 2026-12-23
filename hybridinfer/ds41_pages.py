@@ -252,7 +252,7 @@ def check_page_mib(page_mib):
     return page_mib
 
 
-def attach(engine, *, page_mib=2, capability=None):
+def attach(engine, *, page_mib=2, capability=None, share=True):
     """Replace the bank once, before capturing any user graphs."""
     from .ds41 import BASE
     from .ds41_slots import _bank_view
@@ -262,7 +262,7 @@ def attach(engine, *, page_mib=2, capability=None):
     cap = capability or probe(engine.device)
     vm = AscendVMM(engine.device, attr=cap["attr"])
     layout = Layout.from_model(engine, page_mib << 20)
-    pool = PagePool(layout, vm, share=cap["alias"])
+    pool = PagePool(layout, vm, share=share and cap["alias"])
     old = engine.journal.bank
     engine._restore_base_1024()
     try:

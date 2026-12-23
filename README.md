@@ -4,9 +4,11 @@
 
 完整模型请看 [DeepSeek-V4.1-Flash-1017 八卡后端](benchmarks/DS41.md)、[设备侧剖析](benchmarks/DS41-PROFILE.md)和[原生批量算子复测](benchmarks/DS41-OPTIMIZED.md)。该路径加载真实检查点和配套的 [TPOT41 昇腾算子](https://github.com/HiC4Sh1e/tpot41/tree/ace7c32d8d1e7c7d2a262bc83f5e4ce5f8297bad)，提供逐请求独立 KV、前缀复用和固定批量解码。
 
-**[分页 KV 设计与用法](benchmarks/PAGED-KV.md)** 和 [27 个场景的精度、显存、TPOT 与 TTFT 报告](benchmarks/DS41-PAGED.md)。默认 `kv_mode="contiguous"`。在 DS41 工厂中用 `create(dict(model_dir=path, kv_mode="paged", page_mib=2, prefill_graph=True, prefill_chunk=128))` 显式启用物理页分配和固定前缀共享。通过 `worker.kv_stats()` 检查压缩 KV 实占。两种布局都能使用 `load_prefixes` 返回的同槽位句柄配合 `suffix_ids` 复用已验证前缀，也可继续传完整 `token_ids`。冷安装、首次启图和纯解码回放单独记录。
+**[分页 KV 设计与用法](benchmarks/PAGED-KV.md)** 和 [27 个场景的精度、显存、TPOT 与 TTFT 报告](benchmarks/DS41-PAGED.md)。默认 `kv_mode="contiguous"`。在 DS41 工厂中用 `create(dict(model_dir=path, kv_mode="paged", page_mib=2, share_pages=True, prefill_graph=True, prefill_chunk=128))` 显式启用物理页分配和固定前缀共享。通过 `worker.kv_stats()` 检查压缩 KV 实占。两种布局都能使用 `load_prefixes` 返回的同槽位句柄配合 `suffix_ids` 复用已验证前缀，也可继续传完整 `token_ids`。冷安装、首次启图和纯解码回放单独记录。
 
 从仓库根目录将同级 HybridRSI 加入 Python 路径后，可离线执行 `python -m hybridrsi timeline benchmarks/ds41-pages.jsonl.gz --baseline contiguous --out results/pages-report` 重建交互时间线。综合图只对正式轮次求平均，逐批明细保留参考和预热。
+
+在按解码计划预热的第二轮对照中，512K B1 的 16 MiB 共享页比同样调优的连续 KV 降低了 3.73% 的请求 TPOT。512K B2、B4、B8 的纯回放仍由连续 KV 领先。详见[分组复测](benchmarks/DS41-PAGED.md)和[补测平均时间线](benchmarks/ds41-pages-sweep.svg)。16 MiB 仅补测了 6K、64K、512K，没有覆盖全部长度及混合批次。
 
 **Prefill 固定为 B1。** 两种后端仍可一次提交多条请求。引擎逐条预填未命中的部分，完整命中可直接复用。准备好各自的 KV 后，完整模型仍可按 B1、B2、B4、B8 解码。无需把解码批量改为 1。旧版 DS41 的 `batch_prefill` 或 `prefill_mode` 指定 `paired`、`strict` 时会告警并按 `serial` 执行。
 

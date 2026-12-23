@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 855" font-family="Segoe UI,Microsoft YaHei,sans-serif" fill="#16364a" font-size="15">
+<rect width="1100" height="855" fill="#ffffff"/>
+<text x="22" y="35" font-size="22" font-weight="bold">B1 正式请求平均时间线</text>
+<text x="22" y="65">每次从提交开始，每档长度使用相同刻度。绿色为首 token 之前，紫色为解码。单位 ms。</text>
+<text x="22" y="106" font-size="19" font-weight="bold">6K</text>
+<text x="175" y="106">提交</text>
+<text x="851" y="106">TTFT</text>
+<text x="930" y="106">末 token</text>
+<text x="1020" y="106">TPOT</text>
+<rect x="175" y="122" width="527.38" height="25" fill="#078779"/>
+<rect x="702.38" y="122" width="122.62" height="25" fill="#7665ac"/>
+<text x="22" y="140">连续</text>
+<text x="851" y="140">195.05</text>
+<text x="930" y="140">240.41</text>
+<text x="1020" y="140">0.7199</text>
+<rect x="175" y="162" width="467.63" height="25" fill="#078779"/>
+<rect x="642.63" y="162" width="122.08" height="25" fill="#7665ac"/>
+<text x="22" y="180">共享 2 MiB</text>
+<text x="851" y="180">172.96</text>
+<text x="930" y="180">218.11</text>
+<text x="1020" y="180">0.7167</text>
+<rect x="175" y="202" width="468.90" height="25" fill="#078779"/>
+<rect x="643.90" y="202" width="121.85" height="25" fill="#7665ac"/>
+<text x="22" y="220">共享 16 MiB</text>
+<text x="851" y="220">173.43</text>
+<text x="930" y="220">218.49</text>
+<text x="1020" y="220">0.7153</text>
+<rect x="175" y="242" width="468.04" height="25" fill="#078779"/>
+<rect x="643.04" y="242" width="122.09" height="25" fill="#7665ac"/>
+<text x="22" y="260">独占 2 MiB</text>
+<text x="851" y="260">173.11</text>
+<text x="930" y="260">218.27</text>
+<text x="1020" y="260">0.7168</text>
+<rect x="175" y="282" width="477.60" height="25" fill="#078779"/>
+<rect x="652.60" y="282" width="122.08" height="25" fill="#7665ac"/>
+<text x="22" y="300">共享 2 MiB 复测</text>
+<text x="851" y="300">176.64</text>
+<text x="930" y="300">221.80</text>
+<text x="1020" y="300">0.7167</text>
+<text x="22" y="356" font-size="19" font-weight="bold">64K</text>
+<text x="175" y="356">提交</text>
+<text x="851" y="356">TTFT</text>
+<text x="930" y="356">末 token</text>
+<text x="1020" y="356">TPOT</text>
+<rect x="175" y="372" width="546.96" height="25" fill="#078779"/>
+<rect x="721.96" y="372" width="103.04" height="25" fill="#7665ac"/>
+<text x="22" y="390">连续</text>
+<text x="851" y="390">252.78</text>
+<text x="930" y="390">300.40</text>
+<text x="1020" y="390">0.7559</text>
+<rect x="175" y="412" width="543.22" height="25" fill="#078779"/>
+<rect x="718.22" y="412" width="102.95" height="25" fill="#7665ac"/>
+<text x="22" y="430">共享 2 MiB</text>
+<text x="851" y="430">251.05</text>
+<text x="930" y="430">298.63</text>
+<text x="1020" y="430">0.7552</text>
+<rect x="175" y="452" width="542.23" height="25" fill="#078779"/>
+<rect x="717.23" y="452" width="102.86" height="25" fill="#7665ac"/>
+<text x="22" y="470">共享 16 MiB</text>
+<text x="851" y="470">250.60</text>
+<text x="930" y="470">298.13</text>
+<text x="1020" y="470">0.7545</text>
+<rect x="175" y="492" width="541.38" height="25" fill="#078779"/>
+<rect x="716.38" y="492" width="103.01" height="25" fill="#7665ac"/>
+<text x="22" y="510">独占 2 MiB</text>
+<text x="851" y="510">250.20</text>
+<text x="930" y="510">297.81</text>
+<text x="1020" y="510">0.7557</text>
+<rect x="175" y="532" width="540.80" height="25" fill="#078779"/>
+<rect x="715.80" y="532" width="102.95" height="25" fill="#7665ac"/>
+<text x="22" y="550">共享 2 MiB 复测</text>
+<text x="851" y="550">249.93</text>
+<text x="930" y="550">297.51</text>
+<text x="1020" y="550">0.7552</text>
+<text x="22" y="606" font-size="19" font-weight="bold">512K</text>
+<text x="175" y="606">提交</text>
+<text x="851" y="606">TTFT</text>
+<text x="930" y="606">末 token</text>
+<text x="1020" y="606">TPOT</text>
+<rect x="175" y="622" width="567.74" height="25" fill="#078779"/>
+<rect x="742.74" y="622" width="82.26" height="25" fill="#7665ac"/>
+<text x="22" y="640">连续</text>
+<text x="851" y="640">478.66</text>
+<text x="930" y="640">548.01</text>
+<text x="1020" y="640">1.1008</text>
+<rect x="175" y="662" width="567.50" height="25" fill="#078779"/>
+<rect x="742.50" y="662" width="81.57" height="25" fill="#7665ac"/>
+<text x="22" y="680">共享 2 MiB</text>
+<text x="851" y="680">478.45</text>
+<text x="930" y="680">547.22</text>
+<text x="1020" y="680">1.0916</text>
+<rect x="175" y="702" width="568.17" height="25" fill="#078779"/>
+<rect x="743.17" y="702" width="79.19" height="25" fill="#7665ac"/>
+<text x="22" y="720">共享 16 MiB</text>
+<text x="851" y="720">479.01</text>
+<text x="930" y="720">545.78</text>
+<text x="1020" y="720">1.0598</text>
+<rect x="175" y="742" width="565.52" height="25" fill="#078779"/>
+<rect x="740.52" y="742" width="79.95" height="25" fill="#7665ac"/>
+<text x="22" y="760">独占 2 MiB</text>
+<text x="851" y="760">476.78</text>
+<text x="930" y="760">544.19</text>
+<text x="1020" y="760">1.0699</text>
+<rect x="175" y="782" width="567.89" height="25" fill="#078779"/>
+<rect x="742.89" y="782" width="80.97" height="25" fill="#7665ac"/>
+<text x="22" y="800">共享 2 MiB 复测</text>
+<text x="851" y="800">478.78</text>
+<text x="930" y="800">547.05</text>
+<text x="1020" y="800">1.0836</text>
+</svg>

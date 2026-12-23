@@ -148,7 +148,7 @@ class DeepSeekBatch:
         self.batch_prefill = _serial_prefill(batch_prefill)
         self.fusion = fusion
         self.lanes = [engine]
-        self.resident = ()
+        self._clear_prefixes()
         self.starts = []
         engine._restore_base_1024()
         for b in sorted(set(sizes) - {1}):
@@ -172,6 +172,9 @@ class DeepSeekBatch:
     def health(self):
         return self.engine is not None
 
+    def _clear_prefixes(self):
+        self.resident = self._prefix_ids = self._pinned_tokens = ()
+
     def _check(self):
         if not self.health():
             raise RuntimeError("worker closed")
@@ -182,7 +185,7 @@ class DeepSeekBatch:
     def pin(self, token_ids):
         self._check()
         self.starts = []
-        self.resident = ()
+        self._clear_prefixes()
         return self.cache.extend(token_ids)
 
     @torch.inference_mode()
@@ -191,7 +194,8 @@ class DeepSeekBatch:
         self._check()
         if not 0 < len(entries) <= len(self.lanes):
             raise ValueError("expected one prefix per available lane")
-        self.starts, self.resident = [], ()
+        self.starts = []
+        self._clear_prefixes()
         installed = []
         for j, (directory, ids) in enumerate(entries):
             ids = tuple(ids)
@@ -285,7 +289,8 @@ class DeepSeekBatch:
                       (len(ids) == len(banks[j].tokens) and banks[j].anchor is None)
                       for j, ids in enumerate(prompts))):
             # A miss may overwrite a secondary lane through copy_prefix.
-            self.resident = banks = ()
+            self._clear_prefixes()
+            banks = ()
         # A fresh object gives each iterator ownership even if another prepare
         # or pin later reuses the identical prefix and positions.
         self.starts = pending = []
@@ -466,7 +471,7 @@ class DeepSeekBatch:
     def close(self):
         if self.engine is not None:
             slot = getattr(self.engine.journal, "paged", None)
-            self.resident = ()
+            self._clear_prefixes()
             self.cache.graphs = None
             if slot is not None:
                 self.graphs.clear()
@@ -497,12 +502,14 @@ def create(config):
     if mode == "paged":
         from .ds41_pages import attach, check_page_mib
         check_page_mib(config.get("page_mib", 2))
+        if type(config.get("share_pages", True)) is not bool:
+            raise ValueError("share_pages must be boolean")
     e = open_engine(path, config.get("max_seq_len", CAPACITY))
     pool = None
     try:
         if mode == "paged":
             from .ds41 import _capture
-            pool = attach(e, page_mib=config.get("page_mib", 2))
+            pool = attach(e, page_mib=config.get("page_mib", 2), share=config.get("share_pages", True))
             set_plan(e, "tp8")
             e.npu_graph = _capture(e)
         native = (hasattr(e.normal_attn.lib, "ag_run_normal_tiles") and

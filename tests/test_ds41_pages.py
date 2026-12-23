@@ -144,6 +144,7 @@ class Pages(unittest.TestCase):
     @patch("hybridinfer.ds41_runtime.open_engine")
     def test_invalid_choices_fail_before_weight_load(self, load):
         for config in [dict(kv_mode="unknown"), dict(kv_mode="paged", page_mib=3),
+                       dict(kv_mode="paged", share_pages="no"),
                        dict(kv_mode="paged", page_mib=True)]:
             with self.assertRaises(ValueError):
                 create(dict(config, model_dir="fake"))

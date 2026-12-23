@@ -47,3 +47,17 @@ class Evidence(unittest.TestCase):
                 audit(events)
             with self.assertRaisesRegex(ValueError, "incomplete"):
                 audit(self.events[:-1])
+
+    def test_warmed_page_controls(self):
+        with tools() as (_, read):
+            from check_page_sweep import check, mean_timeline
+            events = read(BENCH/"ds41-pages-sweep.jsonl.gz")
+            result = check(events, self.previous)
+            self.assertFalse(result["errors"])
+            self.assertEqual(len(result["comparison"]), 60)
+            self.assertEqual(mean_timeline(result["comparison"]).count('height="25"'), 30)
+            corrupt = list(events)
+            i = next(i for i,t in enumerate(events) if t["event"]=="sweep_replay")
+            corrupt[i] = dict(events[i], phase="measure")
+            with self.assertRaisesRegex(ValueError, "warmup"):
+                check(corrupt, self.previous)
