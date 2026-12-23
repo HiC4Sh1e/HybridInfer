@@ -193,6 +193,9 @@ class PrefixKV:
             if state[name].shape != value.shape or state[name].dtype != value.dtype:
                 raise ValueError("KV shape or dtype mismatch")
         self.invalidate()
+        pages = getattr(e.journal, "paged", None)
+        if pages is not None:
+            pages.replace(pos)
         for name, value in dst.items():
             value.copy_(state[name])
         _restore_rings(e, state, pos)
@@ -213,6 +216,9 @@ class PrefixKV:
             self.invalidate()
             e._restore_base_1024()
         self.generation += 1
+        pages = getattr(e.journal, "paged", None)
+        if pages is not None:
+            pages.writable(BASE + hit, BASE + len(ids))
         for lo in range(hit, len(ids), self.prefill_chunk):
             hi = min(len(ids), lo + self.prefill_chunk)
             anchor = prefill(e, ids[lo:hi], BASE + lo)
@@ -229,7 +235,7 @@ class PrefixKV:
                 return anchor, matched
         raise RuntimeError("prefill ended without a terminal anchor")
 
-    def admit_chunks(self, ids):
+    def admit_chunks(self, ids, *, suffix_only=False):
         """Yield (processed prompt tokens, initial cache hit, terminal anchor or None).
 
         A suspended iterator owns the live scratch state. A new admission or a
@@ -239,30 +245,43 @@ class PrefixKV:
         ids = tuple(ids)
         validate(ids, e.cfg.vocab_size, e.journal.cap)
         budget = check_prefill_chunk(self.prefill_chunk, graph=self.graphs is not None)
-        matched = self.match(ids)
+        if suffix_only:
+            if self.state is None or not self.tokens:
+                raise ValueError("suffix requires an installed prefix")
+            matched = len(self.tokens)
+            if BASE + matched + len(ids) > e.stop_pos:
+                raise ValueError("suffix exceeds KV capacity")
+        else:
+            matched = self.match(ids)
+        offset = matched if suffix_only else 0
+        total = len(ids) + offset
         self.generation += 1
-        if matched == len(ids) and self.anchor is not None:
+        if matched == total and self.anchor is not None:
             self.restore()
             yield matched, matched, self.anchor.clone()
             return
-        if matched and matched < len(ids):
+        if matched and matched < total:
             self.restore()
         else:
             self.invalidate()
             e._restore_base_1024()
             matched = 0
         generation = self.generation
-        for lo in range(matched, len(ids), budget):
+        pages = getattr(e.journal, "paged", None)
+        if pages is not None:
+            pages.writable(BASE + matched, BASE + total)
+        for lo in range(matched, total, budget):
             if generation != self.generation:
                 raise RuntimeError("prefix bank changed during chunked prefill")
-            end = min(lo + budget, len(ids))
+            end = min(lo + budget, total)
+            block = ids[lo-offset:end-offset]
             if self.graphs is not None and end - lo == budget:
-                anchor = self.graphs(e, ids[lo:end], BASE + lo, end == len(ids))
+                anchor = self.graphs(e, block, BASE + lo, end == total)
             else:
-                anchor = prefill(e, ids[lo:end], BASE + lo)
+                anchor = prefill(e, block, BASE + lo)
             # TPOT41 returns a candidate even for a partial prompt. Never seed
             # decode from it or feed it into the next chunk.
-            yield end, matched, anchor if end == len(ids) else None
+            yield end, matched, anchor if end == total else None
 
 
 def open_engine(model_dir, capacity=CAPACITY):

@@ -33,8 +33,15 @@ def launch():
     dist.init_process_group("hccl")
     try:
         root = Path(os.environ["DS41_MODEL"])
+        capability = None
+        if os.getenv("DS41_STAGE") == "pages":
+            from .ds41_vmm import probe
+            capability = probe(torch.device("npu", rank))
+            megamla.record("vmm", **capability)
         start = time.perf_counter()
         engine = open_engine(root)
+        if capability:
+            engine._vmm_capability = capability
         try:
             megamla.record("loaded", seconds=time.perf_counter() - start, capacity=engine.journal.cap,
                            prefill_chunk=chunk,
@@ -86,6 +93,9 @@ def run(e, bench, cache):
     if bench.STEPS < 1 or bench.REPS < 3 or BASE + max(lengths) + 6 * max(bench.STEPS, 6) > e.stop_pos:
         raise ValueError("unsafe number of verification rounds or insufficient repetitions")
     stage = os.getenv("DS41_STAGE", "single")
+    if stage == "pages":
+        from .ds41_page_bench import run
+        return run(e, bench, cache, graphs, root, lengths)
     if stage == "graphcheck":
         from .ds41_graph_check import run
         return run(e, bench, cache, graphs, root, lengths)

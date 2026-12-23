@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from .ds41 import (BASE, CAPACITY, PREFILL_CHUNK, ROUNDS, SIZES, PrefixKV, capture_single,
-                   check_prefill_chunk, model_identity,
+                   check_prefill_chunk, digest, model_identity,
                    open_engine, set_plan, sync, validate, _ring_state, _restore_rings)
 from .ds41_batch import prepare_batch, batch_step
 from .ds41_slots import fork_lane, copy_prefix
@@ -95,8 +95,9 @@ class _Graph:
 
 def _capture(lanes, mode, shared_embed=True, fusion="none"):
     e = lanes[0]
-    for lane in lanes:
-        set_plan(lane, mode)
+    modes = (mode,) * len(lanes) if isinstance(mode, str) else tuple(mode)
+    for lane, plan in zip(lanes, modes, strict=True):
+        set_plan(lane, plan)
     prepare_batch(lanes)
     packets = torch.empty((len(lanes), 10), dtype=torch.int64, device=e.device)
 
@@ -203,10 +204,48 @@ class DeepSeekBatch:
                 cache.load(directory, ids)
             else:
                 source.restore()
-                copy_prefix(source.engine, lane, source.pos)
+                copy_prefix(source.engine, lane, source.pos, pinned=True)
                 cache.pin(ids, source.anchor)
             installed.append(cache)
         self.resident = tuple(installed)
+        self._pinned_tokens = tuple(c.tokens for c in installed)
+        self._prefix_ids = tuple(digest(c.tokens) for c in installed)
+        return list(self._prefix_ids)
+
+    @torch.inference_mode()
+    def capture_index_plan(self, modes):
+        """Capture one caller-selected index variant per lane before installing KV."""
+        self._check()
+        b = len(modes)
+        if (b not in (2,4,8) or (b,self.batch_mode) not in self.graphs
+                or self.starts or self.cache.state is not None or self.resident
+                or any(m not in ("tp8", "v11", "v13") for m in modes)):
+            raise ValueError("invalid per-lane capture plan or nonempty KV")
+        key = "lanes_" + "_".join(modes)
+        if (b,key) not in self.graphs:
+            try:
+                self.graphs[b,key] = _capture(self.lanes[:b], modes, b >= 4, "both")
+            finally:
+                for lane in self.lanes:
+                    set_plan(lane, "tp8")
+        return key
+
+    def kv_stats(self):
+        """KV backing only. Excludes ring buffers, model weights and graph workspaces."""
+        self._check()
+        slot = getattr(self.engine.journal, "paged", None)
+        if slot is not None:
+            return dict(mode="paged", **slot.pool.stats())
+        size = sum(l.journal.bank.nbytes for l in self.lanes)
+        return dict(mode="contiguous", physical_bytes=size, dense_bytes=size)
+
+    def _reserve_decode(self, size, extra):
+        if not hasattr(self.engine.journal, "paged"):
+            return
+        for lane, start in zip(self.lanes[:size], self.starts[:size]):
+            slot = getattr(lane.journal, "paged", None)
+            if slot is not None:
+                slot.writable(start[0], start[0] + extra)
 
     @torch.inference_mode()
     def prepare(self, prompts, *, reference=None, prefill_mode=None):
@@ -217,7 +256,8 @@ class DeepSeekBatch:
         return hits
 
     @torch.inference_mode()
-    def prepare_chunks(self, prompts, *, reference=None, prefill_mode=None, observer=None):
+    def prepare_chunks(self, prompts, *, reference=None, prefill_mode=None, observer=None,
+                       prefix_ids=None):
         """Advance one B1 chunk per next(). All ranks must advance in lockstep.
 
         No graph is ready until the final event. To abandon preparation, close
@@ -234,7 +274,14 @@ class DeepSeekBatch:
         for ids in prompts:
             validate(ids, e.cfg.vocab_size, e.journal.cap)
         banks = getattr(self, "resident", ())
-        if banks and (b > len(banks) or any(not banks[j].match(ids) or
+        if prefix_ids is not None:
+            if (b > len(banks) or tuple(prefix_ids) != self._prefix_ids[:b] or
+                    any(not bank.tokens or bank.tokens is not self._pinned_tokens[j]
+                        for j,bank in enumerate(banks[:b]))):
+                raise ValueError("stale prefix handle or slot order")
+            for j, ids in enumerate(prompts):
+                validate(ids, e.cfg.vocab_size, e.journal.cap, len(banks[j].tokens))
+        elif banks and (b > len(banks) or any(not banks[j].match(ids) or
                       (len(ids) == len(banks[j].tokens) and banks[j].anchor is None)
                       for j, ids in enumerate(prompts))):
             # A miss may overwrite a secondary lane through copy_prefix.
@@ -251,7 +298,8 @@ class DeepSeekBatch:
             if observer:
                 observer("begin", j, None)
             previous = None
-            for end, hit, anchor in bank.admit_chunks(ids):
+            length = len(ids) + (len(bank.tokens) if prefix_ids is not None else 0)
+            for end, hit, anchor in bank.admit_chunks(ids, suffix_only=prefix_ids is not None):
                 count = end - (hit if previous is None else previous)
                 if observer:
                     observer("chunk", j, count)
@@ -259,10 +307,10 @@ class DeepSeekBatch:
                     break
                 previous = end
                 generation = self.cache.generation
-                yield PrefillProgress(j, hit, count, end, len(ids) - end, False)
+                yield PrefillProgress(j, hit, count, end, length - end, False)
                 self._check_progress(pending, generation)
             anchor = anchor.clone()
-            pos = BASE + len(ids)
+            pos = BASE + length
             if j and not banks:
                 copy_prefix(e, self.lanes[j], pos)
             state = _ring_state(bank.engine)
@@ -318,6 +366,7 @@ class DeepSeekBatch:
         graph = self.reset(size, mode)
         if steps < 1 or max(s[0] for s in self.starts[:size]) + steps * ROUNDS > self.engine.stop_pos:
             raise ValueError("speculative rounds exceed KV capacity")
+        self._reserve_decode(size, steps * ROUNDS)
         sync()
         packets = []
         latency = []
@@ -338,25 +387,34 @@ class DeepSeekBatch:
     def infer(self, request, *, observer=None):
         """Collective greedy generation. Clip each row at its own EOS and limit."""
         self._check()
-        ids = request["token_ids"]
+        handles = request.get("prefix_ids")
+        if ("suffix_ids" in request) != (handles is not None) or (
+                handles is not None and "token_ids" in request):
+            raise ValueError("provide token_ids or suffix_ids with prefix_ids")
+        ids = request["token_ids" if handles is None else "suffix_ids"]
         single = isinstance(ids, list) and ids and isinstance(ids[0], int)
         prompts = [ids] if single else ids
         limit = request.get("max_new_tokens", 32)
         if type(limit) is not int or limit < 1 or not isinstance(prompts, list) or not prompts:
             raise ValueError("expected prompts and a positive token limit")
         e = self.engine
-        for p in prompts:
+        if handles is not None and (len(prompts) > len(self.resident)
+                                    or tuple(handles) != self._prefix_ids[:len(prompts)]):
+            raise ValueError("stale prefix handle or slot order")
+        for j, p in enumerate(prompts):
             # Finished lanes participate until all rows finish. Bound the worst
             # case if one lane accepts six tokens while another accepts one.
             reserve = (limit + 4 if len(prompts) == 1 else ROUNDS * (limit - 1)) if limit > 1 else 0
-            validate(p, e.cfg.vocab_size, e.journal.cap, reserve)
-        if observer is None:
+            pinned = len(self.resident[j].tokens) if handles is not None else 0
+            validate(p, e.cfg.vocab_size, e.journal.cap, reserve + pinned)
+        if observer is None and handles is None:
             hits = self.prepare(prompts, prefill_mode=request.get("prefill_mode"))
         else:
             hits = [0] * len(prompts)
             for p in self.prepare_chunks(prompts, prefill_mode=request.get("prefill_mode"),
-                                         observer=observer):
+                                         observer=observer, prefix_ids=handles):
                 hits[p.slot] = p.cache_hits
+        self._reserve_decode(len(prompts), reserve)
         graph = self.reset(mode=request.get("plan", "auto"))
         output = [[] for _ in prompts]
         done = [False] * len(prompts)
@@ -407,8 +465,12 @@ class DeepSeekBatch:
 
     def close(self):
         if self.engine is not None:
+            slot = getattr(self.engine.journal, "paged", None)
             self.resident = ()
             self.cache.graphs = None
+            if slot is not None:
+                self.graphs.clear()
+                slot.pool.close()
             self.engine.close()
             self.engine = None
             self.graphs.clear()
@@ -429,8 +491,20 @@ def create(config):
     if use_graph and chunk != 128:
         raise ValueError("serving requires prefill_chunk=128 for graph prefill; "
                          "smaller graph widths are for offline diagnostics only")
+    mode = config.get("kv_mode", "contiguous")
+    if mode not in ("contiguous", "paged"):
+        raise ValueError("kv_mode must be contiguous or paged")
+    if mode == "paged":
+        from .ds41_pages import attach, check_page_mib
+        check_page_mib(config.get("page_mib", 2))
     e = open_engine(path, config.get("max_seq_len", CAPACITY))
+    pool = None
     try:
+        if mode == "paged":
+            from .ds41 import _capture
+            pool = attach(e, page_mib=config.get("page_mib", 2))
+            set_plan(e, "tp8")
+            e.npu_graph = _capture(e)
         native = (hasattr(e.normal_attn.lib, "ag_run_normal_tiles") and
                   hasattr(e.target_moe.lib, "project_ffn_tp8_batch_bf16"))
         optimized = config.get("optimized", native)
@@ -449,5 +523,7 @@ def create(config):
                              fusion=config.get("fusion", default_fusion),
                              batch_prefill=prefill_mode)
     except Exception:
+        if pool is not None:
+            pool.close()
         e.close()
         raise

@@ -55,7 +55,11 @@ def _fork_model(engine, lane):
     journal.rings = torch.zeros_like(old_j.rings)
     journal.history = torch.zeros_like(old_j.history)
     journal.log = torch.zeros_like(old_j.log)
-    journal.bank = torch.zeros_like(old_j.bank)
+    if hasattr(old_j, "paged"):
+        journal.paged = old_j.paged.pool.new(engine.model.position)
+        journal.bank = journal.paged.bank
+    else:
+        journal.bank = torch.zeros_like(old_j.bank)
     model.layers = []
     memo = {}
     for src, ring in zip(old.layers, journal.rings.unbind(), strict=True):
@@ -151,7 +155,7 @@ def fork_lane(engine, *, copy_state=True):
 
 
 @torch.inference_mode()
-def copy_prefix(src, dst, pos: int):
+def copy_prefix(src, dst, pos: int, *, pinned=False):
     """Fork exactly the current prefill boundary, including an odd C2 tail.
 
     pos includes the system prefix. A live speculative decode is not a prefill
@@ -172,6 +176,12 @@ def copy_prefix(src, dst, pos: int):
         if old.produce and old.r > 1 and pos % old.r and old.tail is None:
             raise ValueError("missing uncompressed tail at partial compression boundary")
 
+    slot = getattr(dst.journal, "paged", None)
+    shared = pinned and slot is not None
+    if shared:
+        slot.share_from(src.journal.paged, pos)
+    elif slot is not None:
+        slot.writable(0, pos)
     dst.journal.rings.copy_(src.journal.rings)
     dst.model.hash.history.copy_(src.model.hash.history)
     for old, new in zip(src.draft.stages, dst.draft.stages, strict=True):
@@ -182,8 +192,9 @@ def copy_prefix(src, dst, pos: int):
         new.tail = None
         if old.produce:
             width = pos // old.r
-            new.kv[:, :width].copy_(old.kv[:, :width])
-            new.keys[:, :width].copy_(old.keys[:, :width])
+            if not shared:
+                new.kv[:, :width].copy_(old.kv[:, :width])
+                new.keys[:, :width].copy_(old.keys[:, :width])
             if pos % old.r:
                 new.tail = old.tail.clone()
             dst.model.shared["latent"] = new.kv[:, :width]

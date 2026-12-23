@@ -144,6 +144,26 @@ class TestPrefix(unittest.TestCase):
         self.assertEqual(w.prepare([[3, 4]] * 4), [0] * 4)
         self.assertFalse(w.resident)
 
+    def test_suffix_handles_are_bound_to_the_installed_slot(self):
+        w = self._chunk_worker(2)
+        entries = [(None, [1, 2]), (None, [3, 4, 5, 6])]
+        with patch.object(PrefixKV, "load", lambda bank, path, ids: bank.extend(ids)):
+            handles = w.load_prefixes(entries)
+        request = dict(suffix_ids=[[7,8],[9,10]], prefix_ids=handles, max_new_tokens=1)
+        with patch.object(PrefixKV, "match", side_effect=AssertionError):
+            result = w.infer(request)
+        self.assertEqual(result["cache_hits"], [2,4])
+        self.assertEqual(result["token_ids"], [[9],[11]])
+        with self.assertRaisesRegex(ValueError, "stale prefix"):
+            w.infer(dict(request, prefix_ids=list(reversed(handles))))
+        with self.assertRaisesRegex(ValueError, "token_ids"):
+            w.infer(dict(request, token_ids=[[7],[8]]))
+        with self.assertRaisesRegex(ValueError, "capacity|exceeds"):
+            w.infer(dict(request, suffix_ids=[[1]*1015,[1]]))
+        w.cache.extend([5,6])
+        with self.assertRaisesRegex(ValueError, "stale prefix"):
+            w.infer(request)
+
     def test_graph_chunk_selection(self):
         from hybridinfer.ds41_runtime import create
         for width in (0, -1, 32, 63, 64, 256, 128.0, True):
@@ -151,6 +171,21 @@ class TestPrefix(unittest.TestCase):
                 create(dict(model_dir="fake", prefill_chunk=width, prefill_graph=True))
         with self.assertRaisesRegex(ValueError, "boolean"):
             create(dict(model_dir="fake", prefill_graph="yes"))
+
+    def test_explicit_mixed_index_plan(self):
+        w = self._chunk_worker(2)
+        w.resident = ()
+        with patch("hybridinfer.ds41_runtime._capture") as capture, \
+                patch("hybridinfer.ds41_runtime.set_plan") as restore:
+            label = w.capture_index_plan(("v13", "v11"))
+            self.assertEqual(label, w.capture_index_plan(("v13", "v11")))
+            capture.assert_called_once_with(w.lanes, ("v13","v11"), False, "both")
+            self.assertEqual(restore.call_count, 2)
+            with self.assertRaisesRegex(ValueError, "capture plan"):
+                w.capture_index_plan(("v13", "unknown"))
+            w.starts = [object()]
+            with self.assertRaisesRegex(ValueError, "nonempty"):
+                w.capture_index_plan(("v11", "v13"))
 
     def test_single_plan(self):
         self.assertEqual([single_plan(k * 1024) for k in (6, 16, 64, 128, 256, 512)],
