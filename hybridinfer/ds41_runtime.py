@@ -147,6 +147,7 @@ class DeepSeekBatch:
         self.batch_prefill = _serial_prefill(batch_prefill)
         self.fusion = fusion
         self.lanes = [engine]
+        self.resident = ()
         self.starts = []
         engine._restore_base_1024()
         for b in sorted(set(sizes) - {1}):
@@ -180,7 +181,32 @@ class DeepSeekBatch:
     def pin(self, token_ids):
         self._check()
         self.starts = []
+        self.resident = ()
         return self.cache.extend(token_ids)
+
+    @torch.inference_mode()
+    def load_prefixes(self, entries):
+        """Pin one trusted snapshot per lane outside the request path, in slot order."""
+        self._check()
+        if not 0 < len(entries) <= len(self.lanes):
+            raise ValueError("expected one prefix per available lane")
+        self.starts, self.resident = [], ()
+        installed = []
+        for j, (directory, ids) in enumerate(entries):
+            ids = tuple(ids)
+            lane = self.lanes[j]
+            cache = self.cache if not j else PrefixKV(
+                lane, self.cache.identity, prefill_chunk=self.cache.prefill_chunk,
+                graphs=self.cache.graphs)
+            source = next((c for c in installed if c.tokens == ids), None)
+            if source is None:
+                cache.load(directory, ids)
+            else:
+                source.restore()
+                copy_prefix(source.engine, lane, source.pos)
+                cache.pin(ids, source.anchor)
+            installed.append(cache)
+        self.resident = tuple(installed)
 
     @torch.inference_mode()
     def prepare(self, prompts, *, reference=None, prefill_mode=None):
@@ -191,7 +217,7 @@ class DeepSeekBatch:
         return hits
 
     @torch.inference_mode()
-    def prepare_chunks(self, prompts, *, reference=None, prefill_mode=None):
+    def prepare_chunks(self, prompts, *, reference=None, prefill_mode=None, observer=None):
         """Advance one B1 chunk per next(). All ranks must advance in lockstep.
 
         No graph is ready until the final event. To abandon preparation, close
@@ -207,17 +233,28 @@ class DeepSeekBatch:
         prompts = tuple(tuple(ids) for ids in prompts)
         for ids in prompts:
             validate(ids, e.cfg.vocab_size, e.journal.cap)
+        banks = getattr(self, "resident", ())
+        if banks and (b > len(banks) or any(not banks[j].match(ids) or
+                      (len(ids) == len(banks[j].tokens) and banks[j].anchor is None)
+                      for j, ids in enumerate(prompts))):
+            # A miss may overwrite a secondary lane through copy_prefix.
+            self.resident = banks = ()
         # A fresh object gives each iterator ownership even if another prepare
         # or pin later reuses the identical prefix and positions.
         self.starts = pending = []
-        # Lane zero owns the prefill kernels. Fill it last so the final prefill
-        # cannot overwrite any live lane. Snapshot odd tails before an observer.
+        # A resident slot can advance in place. For the shared-prefix fallback
+        # lane zero is scratch and must run last. Keep the order in both modes.
         starts = [None] * b
         for j in reversed(range(b)):
             ids = prompts[j]
+            bank = banks[j] if banks else self.cache
+            if observer:
+                observer("begin", j, None)
             previous = None
-            for end, hit, anchor in self.cache.admit_chunks(ids):
+            for end, hit, anchor in bank.admit_chunks(ids):
                 count = end - (hit if previous is None else previous)
+                if observer:
+                    observer("chunk", j, count)
                 if anchor is not None:
                     break
                 previous = end
@@ -226,12 +263,14 @@ class DeepSeekBatch:
                 self._check_progress(pending, generation)
             anchor = anchor.clone()
             pos = BASE + len(ids)
-            if j:
+            if j and not banks:
                 copy_prefix(e, self.lanes[j], pos)
-            state = _ring_state(e)
+            state = _ring_state(bank.engine)
             tails = [(a, a.tail.clone()) for layer in self.lanes[j].model.layers
                      if (a := layer.attn).produce and pos % a.r]
             starts[j] = pos, anchor, state, tails
+            if observer:
+                observer("ready", j, hit)
             if reference is not None:
                 reference(j, state, pos, anchor)
             generation = self.cache.generation
@@ -296,7 +335,7 @@ class DeepSeekBatch:
         return np.stack(packets), (last - start) * 1000, latency
 
     @torch.inference_mode()
-    def infer(self, request):
+    def infer(self, request, *, observer=None):
         """Collective greedy generation. Clip each row at its own EOS and limit."""
         self._check()
         ids = request["token_ids"]
@@ -311,7 +350,13 @@ class DeepSeekBatch:
             # case if one lane accepts six tokens while another accepts one.
             reserve = (limit + 4 if len(prompts) == 1 else ROUNDS * (limit - 1)) if limit > 1 else 0
             validate(p, e.cfg.vocab_size, e.journal.cap, reserve)
-        hits = self.prepare(prompts, prefill_mode=request.get("prefill_mode"))
+        if observer is None:
+            hits = self.prepare(prompts, prefill_mode=request.get("prefill_mode"))
+        else:
+            hits = [0] * len(prompts)
+            for p in self.prepare_chunks(prompts, prefill_mode=request.get("prefill_mode"),
+                                         observer=observer):
+                hits[p.slot] = p.cache_hits
         graph = self.reset(mode=request.get("plan", "auto"))
         output = [[] for _ in prompts]
         done = [False] * len(prompts)
@@ -330,6 +375,8 @@ class DeepSeekBatch:
         for j, (pos, anchor, _, _) in enumerate(self.starts):
             cursors.append(pos)
             append(j, [int(anchor.item())])
+            if observer:
+                observer("first", j, output[j][:])
         launched = step = 0
         while True:
             # Queue a second round only when some active row will still need
@@ -346,6 +393,8 @@ class DeepSeekBatch:
             if step == launched:
                 break
             pk = graph.read(step)
+            if observer:
+                observer("packet", step, pk)
             for j, (cursor, kept, accepted) in enumerate(controls(pk)):
                 if not (1 <= kept <= ROUNDS and accepted == kept - 1 and cursor == cursors[j] + kept):
                     raise RuntimeError("invalid speculative packet")
@@ -358,6 +407,8 @@ class DeepSeekBatch:
 
     def close(self):
         if self.engine is not None:
+            self.resident = ()
+            self.cache.graphs = None
             self.engine.close()
             self.engine = None
             self.graphs.clear()
@@ -370,7 +421,14 @@ def create(config):
     """Run inside each initialized HCCL worker on the matching device."""
     path = config["model_dir"]
     prefill_mode = _serial_prefill(config.get("batch_prefill", "serial"))
-    chunk = check_prefill_chunk(config.get("prefill_chunk", PREFILL_CHUNK))
+    use_graph = config.get("prefill_graph", False)
+    if type(use_graph) is not bool:
+        raise ValueError("prefill_graph must be boolean")
+    chunk = check_prefill_chunk(config.get("prefill_chunk", 128 if use_graph else PREFILL_CHUNK),
+                                graph=use_graph)
+    if use_graph and chunk != 128:
+        raise ValueError("serving requires prefill_chunk=128 for graph prefill; "
+                         "smaller graph widths are for offline diagnostics only")
     e = open_engine(path, config.get("max_seq_len", CAPACITY))
     try:
         native = (hasattr(e.normal_attn.lib, "ag_run_normal_tiles") and
@@ -382,7 +440,10 @@ def create(config):
                                  variants=config.get("variants", ("v11", "v14") if optimized else ()))
         batch_mode = config.get("batch_mode", "tp8")
         default_fusion = "adaptive" if optimized and batch_mode == "tp8" else "none"
-        return DeepSeekBatch(e, PrefixKV(e, model_identity(path), prefill_chunk=chunk), singles,
+        from .ds41_prefill_graph import PrefillGraphs
+        cache = PrefixKV(e, model_identity(path), prefill_chunk=chunk,
+                         graphs=PrefillGraphs(e) if use_graph else None)
+        return DeepSeekBatch(e, cache, singles,
                              config.get("batch_sizes", SIZES), batch_mode,
                              shared_embed=config.get("shared_embed"),
                              fusion=config.get("fusion", default_fusion),

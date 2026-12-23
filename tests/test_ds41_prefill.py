@@ -84,6 +84,23 @@ def make_batch(batch):
 
 
 class TestPrefill(unittest.TestCase):
+    def test_single_request_variable_native_tiles(self):
+        for width in (32, 64, 128):
+            runner = native()
+            invoke = _PrefillMoE(runner, 1, tokens=width)
+            t = torch.arange(width).reshape(1, width, 1).float()
+            attention, pre = t.expand(-1, -1, 8), t.expand(-1, -1, 4)
+            post, comb = pre + 1, pre[..., None].expand(-1, -1, 4, 4)
+            h = attention[:, :, None].expand(-1, -1, 4, 8).bfloat16()
+            first = width - width % 6
+            self.assertTrue((_pad(t)[:, width:] == first).all())
+            got = invoke(2, h, attention, post, comb, pre)
+            self.assertEqual(runner.calls, (width + 5) // 6)
+            for out, expected in zip(got, (h, attention, pre, post, comb)):
+                torch.testing.assert_close(out, expected, rtol=0, atol=0)
+        with self.assertRaisesRegex(ValueError, "tile shape"):
+            _PrefillMoE(native(), 2, tokens=32)
+
     def test_grouped_entry_is_disabled_before_any_state_change(self):
         for b in (2, 4, 8):
             lanes, cache, prompts = make_batch(b)

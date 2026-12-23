@@ -6,7 +6,9 @@
 
 **Prefill 固定为 B1。** 两种后端仍可一次提交多条请求。引擎逐条预填未命中的部分，完整命中可直接复用。准备好各自的 KV 后，完整模型仍可按 B1、B2、B4、B8 解码。无需把解码批量改为 1。旧版 DS41 的 `batch_prefill` 或 `prefill_mode` 指定 `paired`、`strict` 时会告警并按 `serial` 执行。
 
-**[Chunked Prefill 配置与对照结果](benchmarks/CHUNKED-PREFILL.md)**。完整模型默认每块最多 4096 个新 token，`create` 的 `prefill_chunk` 可改为 128 的正整数倍。`prepare_chunks()` 可逐块推进，`infer()` 自动跑完。轻量引擎用 `ContinuousBatcher(engine, chunked_prefill=True)` 开启按轮预算，长请求分块期间已准入请求仍可解码。两条路径均保持单请求预填。
+**[Chunked Prefill 配置与对照结果](benchmarks/CHUNKED-PREFILL.md)**。完整模型的原生模式默认每块最多 4096 个新 token，`prefill_chunk` 可改为 128 的正整数倍。`prepare_chunks()` 可逐块推进，`infer()` 自动跑完。轻量引擎用 `ContinuousBatcher(engine, chunked_prefill=True)` 开启按轮预算，长请求分块期间已准入请求仍可解码。两条路径均保持单请求预填。
+
+**[完整模型分段组图与请求时间线](benchmarks/DS41-PREFILL-GRAPH.md)**。在已初始化的八卡 HCCL 进程中用 `create({"model_dir": path, "prefill_graph": True, "prefill_chunk": 128})` 开启。每个完整块按 40 层重放 MoE 和相邻的静态计算，Attention 和短尾块保留原生计算。首次遇到完整块会捕获图，建议在接收请求前预热。不同长度混批可先用 `worker.load_prefixes([(directory, ids), ...])` 在各槽位安装各自的可信前缀。32、64 的小块实验出现过输出不一致，服务工厂拒绝这两种设置。
 
 [6K–512K 的 24 组重复序列](benchmarks/ds41-optimized.csv)在本次八卡回放中全部匹配独立 TP8。B1 图解码 TPOT 比同场纯 TP8 降低 0.128%–5.020%，B8 吞吐比同批量分块图增加 5.90%–10.26%。6K 和 16K 的差距很小，短序列候选 V14 只在一次加载内做了 20 对交替回放。下文的轻量模型数据只适用于 CPU 回归和小模型实验。
 

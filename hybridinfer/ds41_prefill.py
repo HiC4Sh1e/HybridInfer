@@ -1,4 +1,4 @@
-"""Retired TP8 grouped prefill experiment. Runtime prefill is serial.
+"""TP8 six-row prefill tiles and helpers. Runtime prefill is serial.
 
 The graph owns a distinct bank on each lane. Only the occupied prefix has
 to be installed there. The batched path never concatenates full banks.
@@ -45,18 +45,25 @@ def can_prefill(lanes, cache, prompts):
 def _pad(x):
     # The original six-row kernel repeats the FIRST row of its partial tile.
     # Never fill the four spare rows with another request's activations.
-    tail = x[:, _WIDTH - _WIDTH % _TILE][:, None]
-    return torch.cat((x, tail.expand(-1, _PAD, *x.shape[2:])), 1).contiguous()
+    width = x.size(1)
+    if width % _TILE == 0:
+        return x.contiguous()
+    tail = x[:, width - width % _TILE][:, None]
+    return torch.cat((x, tail.expand(-1, -width % _TILE, *x.shape[2:])), 1).contiguous()
 
 
 class _PrefillMoE:
-    """Write 22 native six-row tiles per lane to fixed batched outputs.
+    """Write native six-row tiles directly into continuous output buffers.
 
     The ctypes launch reads its pointer table by value on the host. Only
     private copies are changed. The next layer finishes its residual before
     reusing these five output tensors on the same stream.
     """
-    def __init__(self, runner, batch, paired=False):
+    def __init__(self, runner, batch, paired=False, *, tokens=_WIDTH):
+        if tokens not in (32, 64, _WIDTH) or (tokens != _WIDTH and batch != 1):
+            raise ValueError("unsupported prefill tile shape")
+        self.tokens = tokens
+        self.stride = tokens + (-tokens % _TILE)
         self.runner = runner
         self.batch = batch
         if (len(runner.spec_keys) != 39
@@ -65,7 +72,7 @@ class _PrefillMoE:
         ref = runner.layers[0][0]
         dim = ref["out"].size(-1)
         self.sizes = ((4, dim), (dim,), (4,), (4,), (4, 4))
-        self.outputs = tuple(ref[name].new_empty(batch, _STRIDE, *shape)
+        self.outputs = tuple(ref[name].new_empty(batch, self.stride, *shape)
                              for name, shape in zip(_NAMES[5:], self.sizes))
         self.stream = ctypes.c_void_p(runner.stream)
         self.native = None
@@ -86,7 +93,7 @@ class _PrefillMoE:
             k = (0, 1, 3, 4, 2, 0, 1, 2, 3, 4)[j]
             ref = buffers[_NAMES[5 + k]]
             step = _TILE * x.stride(1) * x.element_size()
-            if (x.shape != (self.batch, _STRIDE, *self.sizes[k])
+            if (x.shape != (self.batch, self.stride, *self.sizes[k])
                     or x.device != ref.device or x.dtype != ref.dtype
                     or not x.is_contiguous() or x.data_ptr() % 32
                     or step != ref.nbytes or step % 32):
@@ -99,7 +106,7 @@ class _PrefillMoE:
             # keeps each partial tile entirely inside its own request.
             width, offsets, fn = self.batch, self.native.offsets, self.native.fn
             ptrs = self.native.layers[index][0]
-        for tile in range(0, self.batch * (_STRIDE // _TILE), width):
+        for tile in range(0, self.batch * (self.stride // _TILE), width):
             for j, offset in enumerate(offsets):
                 for k, (_, base, stride) in enumerate(strides[:5]):
                     ptrs[offset + k] = base + (tile + j) * stride
@@ -108,7 +115,7 @@ class _PrefillMoE:
             rc = fn(ptrs, _TILE if width == 1 else width, runner.rank, *scalars, self.stream)
             if rc:
                 raise RuntimeError(f"TargetMoE prefill failed at layer {index}, tile {tile} ({rc})")
-        return tuple(x[:, :_WIDTH].contiguous() for x in self.outputs)
+        return tuple(x[:, :self.tokens].contiguous() for x in self.outputs)
 
 
 def _selected(attns, x, index_q, pos):

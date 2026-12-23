@@ -21,7 +21,12 @@ SIZES = (1, 2, 4, 8)
 PREFILL_CHUNK = 4096
 
 
-def check_prefill_chunk(value):
+def check_prefill_chunk(value, *, graph=False):
+    if graph:
+        from .ds41_prefill_graph import WIDTHS
+        if type(value) is not int or value not in WIDTHS:
+            raise ValueError("graph prefill_chunk must be 32, 64 or 128")
+        return value
     # Do not change the native 128-token math tiles or introduce extra odd C2 tails.
     if type(value) is not int or value <= 0 or value % 128:
         raise ValueError("prefill_chunk must be a positive multiple of 128")
@@ -106,9 +111,10 @@ class PrefixKV:
     anchor: torch.Tensor | None = None
     generation: int = 0
     prefill_chunk: int = field(default=PREFILL_CHUNK, kw_only=True)
+    graphs: object | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
-        check_prefill_chunk(self.prefill_chunk)
+        check_prefill_chunk(self.prefill_chunk, graph=self.graphs is not None)
 
     def invalidate(self):
         self.generation += 1
@@ -232,7 +238,7 @@ class PrefixKV:
         e = self.engine
         ids = tuple(ids)
         validate(ids, e.cfg.vocab_size, e.journal.cap)
-        budget = check_prefill_chunk(self.prefill_chunk)
+        budget = check_prefill_chunk(self.prefill_chunk, graph=self.graphs is not None)
         matched = self.match(ids)
         self.generation += 1
         if matched == len(ids) and self.anchor is not None:
@@ -250,7 +256,10 @@ class PrefixKV:
             if generation != self.generation:
                 raise RuntimeError("prefix bank changed during chunked prefill")
             end = min(lo + budget, len(ids))
-            anchor = prefill(e, ids[lo:end], BASE + lo)
+            if self.graphs is not None and end - lo == budget:
+                anchor = self.graphs(e, ids[lo:end], BASE + lo, end == len(ids))
+            else:
+                anchor = prefill(e, ids[lo:end], BASE + lo)
             # TPOT41 returns a candidate even for a partial prompt. Never seed
             # decode from it or feed it into the next chunk.
             yield end, matched, anchor if end == len(ids) else None

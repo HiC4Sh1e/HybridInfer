@@ -116,6 +116,42 @@ class TestPrefix(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "prefix bank"):
             next(it)
 
+    def test_resident_prefixes_are_slot_local_and_graph_tail_is_eager(self):
+        w = self._chunk_worker(4)
+        calls = []
+        def graph(e, ids, pos, final):
+            calls.append((id(e), len(ids), final))
+            value = prefill(e, ids, pos)
+            return value if final else None
+        w.cache.graphs = graph
+        w.cache.prefill_chunk = 32
+        prefixes = [[7, 8], [7, 8, 7, 8], [7, 8], [7, 8, 7, 8, 7, 8]]
+        def install(bank, path, ids):
+            bank.extend(ids)
+        with patch.object(PrefixKV, "load", autospec=True, side_effect=install) as load:
+            w.load_prefixes([(None, p) for p in prefixes])
+            self.assertEqual(load.call_count, 3)
+        prompts = [p + [j + 1] * (64 + j % 2) for j, p in enumerate(prefixes)]
+        events = []
+        with patch("hybridinfer.ds41_runtime.copy_prefix") as copy:
+            list(w.prepare_chunks(prompts, observer=lambda *args: events.append(args)))
+            copy.assert_not_called()
+        self.assertEqual([j for k, j, _ in events if k == "ready"], [3, 2, 1, 0])
+        self.assertEqual([s[1].item() for s in w.starts], [2, 3, 4, 5])
+        self.assertEqual(calls, [(id(w.lanes[j]), 32, last and j % 2 == 0)
+                                 for j in (3, 2, 1, 0) for last in (False, True)])
+        self.assertEqual(w.prepare(prompts), list(map(len, prefixes)))
+        self.assertEqual(w.prepare([[3, 4]] * 4), [0] * 4)
+        self.assertFalse(w.resident)
+
+    def test_graph_chunk_selection(self):
+        from hybridinfer.ds41_runtime import create
+        for width in (0, -1, 32, 63, 64, 256, 128.0, True):
+            with self.assertRaisesRegex(ValueError, "prefill_chunk"):
+                create(dict(model_dir="fake", prefill_chunk=width, prefill_graph=True))
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            create(dict(model_dir="fake", prefill_graph="yes"))
+
     def test_single_plan(self):
         self.assertEqual([single_plan(k * 1024) for k in (6, 16, 64, 128, 256, 512)],
                          ["tp8", "tp8", "rows", "reindex", "rows", "rows"])
