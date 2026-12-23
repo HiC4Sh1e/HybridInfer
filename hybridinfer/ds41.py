@@ -235,9 +235,10 @@ def open_engine(model_dir, capacity=CAPACITY):
 
 def set_plan(e, name):
     """Change only future captures. Existing device graphs are immutable."""
-    if name not in ("tp8", "rows"):
+    variants = {"tp8": 0, "rows": 3, "v11": 11, "v13": 13}
+    if name not in variants:
         raise ValueError("unsupported decode plan")
-    e.indexed_attn.local_variant = 3 if name == "rows" else 0
+    e.indexed_attn.local_variant = variants[name]
     e.indexed_attn.paired = frozenset()
     e.indexed_attn.wide = False
 
@@ -258,7 +259,38 @@ def _capture(e):
     return graph
 
 
-def capture_single(e, *, probe=False):
+def capture_variants(e, modes):
+    """Capture opt-in index kernels without changing the TP8 reference."""
+    extra = {}
+    try:
+        for name in modes:
+            if name not in ("v6", "v7", "v11", "v12", "v13", "v14", "v15", "v16", "overlap"):
+                raise ValueError("unknown local index variant")
+            set_plan(e, "tp8")
+            if name == "overlap":
+                from copy import copy
+                standard = e.indexed_attn
+                fast = copy(standard)
+                fast.local_variant = 13
+                mixed = copy(fast)
+                def local(hc, attn, *args, **kwargs):
+                    use_fast = attn.layer != 20
+                    return (fast if use_fast else standard).run_fused_hc(hc, attn, *args, **kwargs)
+                mixed.run_fused_hc = local
+                try:
+                    e.indexed_attn = mixed
+                    extra[name] = _capture(e)
+                finally:
+                    e.indexed_attn = standard
+            else:
+                e.indexed_attn.local_variant = int(name[1:])
+                extra[name] = _capture(e)
+    finally:
+        set_plan(e, "tp8")
+    return extra
+
+
+def capture_single(e, *, probe=False, variants=()):
     """Capture the local O projection and distributed row scoring variant."""
     e.indexed_attn.prepare_pairs(e.model, e.reducer)
     set_plan(e, "rows")
@@ -281,4 +313,5 @@ def capture_single(e, *, probe=False):
             graphs["reindex"] = _capture(e)
         finally:
             e.indexed_attn = original
+    graphs.update(capture_variants(e, variants))
     return graphs

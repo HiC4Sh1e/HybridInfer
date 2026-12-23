@@ -2,7 +2,9 @@
 
 面向昇腾的推理引擎实验项目，配套 [HybridRSI](https://github.com/HiC4Sh1e/HybridRSI)。可以在普通 CPU 上做算子、缓存与调度的正确性回归，再在已分配的 NPU 上测试流式解码和图重放。主要指标是每个请求的输出 token 间隔（TPOT）。
 
-完整模型请看 [DeepSeek-V4.1-Flash-1017 八卡后端](benchmarks/DS41.md) 和 [6K–512K、B1/2/4/8 的 24 组实测](benchmarks/ds41-matrix.csv)。该路径加载真实检查点和外部 TPOT41 昇腾算子，提供独立的请求 KV、前缀复用和固定批量解码。512K 重复序列的 B1 图解码 TPOT 由 1.0792 降到 1.0530 ms/token，6K、16K 沿用纯 TP8。下文的轻量模型数据只适用于 CPU 回归和小模型实验。
+完整模型请看 [DeepSeek-V4.1-Flash-1017 八卡后端](benchmarks/DS41.md)、[设备侧剖析](benchmarks/DS41-PROFILE.md)和[原生批量算子复测](benchmarks/DS41-OPTIMIZED.md)。该路径加载真实检查点和配套的 [TPOT41 昇腾算子](https://github.com/HiC4Sh1e/tpot41/tree/ace7c32d8d1e7c7d2a262bc83f5e4ce5f8297bad)，提供逐请求独立 KV、前缀复用、批量预填和固定批量解码。
+
+[6K–512K 的 24 组重复序列](benchmarks/ds41-optimized.csv)在本次八卡回放中全部匹配独立 TP8。B1 图解码 TPOT 比同场纯 TP8 降低 0.128%–5.020%，B8 吞吐比同批量分块图增加 5.90%–10.26%。6K 和 16K 的差距很小，短序列候选 V14 只在一次加载内做了 20 对交替回放。下文的轻量模型数据只适用于 CPU 回归和小模型实验。
 
 默认模型是可复现的随机权重 Transformer，2 层、2 个头、隐藏维度 32、滑窗 32、词表 256。可通过 `EngineConfig(checkpoint=...)` 加载相同架构的可信权重。测试中的 512K 表示处理了 524,288 个输入 token，每个位置只关注局部窗口。生成的 token 用于对照执行结果，不能用来评估语言能力或预测大模型延迟。
 

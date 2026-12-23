@@ -81,6 +81,12 @@ def run(e, bench, cache):
     if bench.STEPS < 1 or bench.REPS < 3 or BASE + max(lengths) + 6 * max(bench.STEPS, 6) > e.stop_pos:
         raise ValueError("unsafe number of verification rounds or insufficient repetitions")
     stage = os.getenv("DS41_STAGE", "single")
+    if stage == "trial":
+        from .ds41_trials import run
+        return run(e, bench, cache, graphs, root, lengths)
+    if stage == "profile":
+        from .ds41_profile import run
+        return run(e, bench, cache, graphs, root, lengths)
     if stage not in ("single", "batch", "combined"):
         raise ValueError("unknown DS41_STAGE")
     if stage == "batch":

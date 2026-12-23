@@ -17,13 +17,31 @@ def controls(pk):
     return pk[..., :2].copy().view("<i4")[..., :3]
 
 
-def single_plan(length):
+def single_plan(length, available=()):
     """Empirical dispatch by user length, excluding the permanent system prefix."""
+    if 6144 <= length <= 16384:
+        for name in ("v14", "v13"):
+            if name in available:
+                return name
     if length < 65536:
         return "tp8"
+    if "v11" in available:
+        return "v11"
     if 131072 <= length < 262144:
         return "reindex"
     return "rows"
+
+
+def batch_plan(lengths, fusion):
+    if not lengths:
+        raise ValueError("empty batch")
+    if fusion != "adaptive":
+        return fusion
+    if all(6144 <= n <= 16384 for n in lengths):
+        return "both_v13"
+    if min(lengths) >= 65536:
+        return "both_v11"
+    return "both"
 
 
 class _Graph:
@@ -51,7 +69,7 @@ class _Graph:
         return self.host[i].numpy().copy()
 
 
-def _capture(lanes, mode, shared_embed=True):
+def _capture(lanes, mode, shared_embed=True, fusion="none"):
     e = lanes[0]
     for lane in lanes:
         set_plan(lane, mode)
@@ -65,7 +83,7 @@ def _capture(lanes, mode, shared_embed=True):
         sync()
 
     def step():
-        batch_step(lanes, shared_embed=shared_embed)
+        batch_step(lanes, shared_embed=shared_embed, fusion=fusion)
         torch.cat([lane.g_out_pkt for lane in lanes], out=packets.view(-1))
 
     reset()
@@ -90,7 +108,7 @@ class DeepSeekBatch:
 
     @torch.inference_mode()
     def __init__(self, engine, cache, singles, sizes=SIZES, batch_mode="tp8", on_capture=None,
-                 *, shared_embed=None, comparison=False):
+                 *, shared_embed=None, comparison=False, fusion="none", batch_prefill="serial"):
         if (not sizes or any(type(b) is not int or b not in SIZES for b in sizes)
                 or cache.engine is not engine or cache.state is not None):
             raise ValueError("capture before pinning KV, with sizes in 1,2,4,8")
@@ -98,6 +116,14 @@ class DeepSeekBatch:
         self.graphs = {(1, mode): _Graph(engine, g, engine.g_out_pkt.view(1, 10))
                        for mode, g in singles.items()}
         self.batch_mode = batch_mode
+        if fusion not in ("none", "moe", "attention", "both", "adaptive"):
+            raise ValueError("unknown fusion plan")
+        if fusion == "adaptive" and batch_mode != "tp8":
+            raise ValueError("adaptive fusion requires the TP8 reference graph")
+        if batch_prefill not in ("serial", "strict", "paired"):
+            raise ValueError("unknown suffix prefill mode")
+        self.batch_prefill = batch_prefill
+        self.fusion = fusion
         self.lanes = [engine]
         self.starts = []
         engine._restore_base_1024()
@@ -106,6 +132,12 @@ class DeepSeekBatch:
                 self.lanes.append(fork_lane(engine))
             use_shared = b >= 4 if shared_embed is None else shared_embed
             self.graphs[b, batch_mode] = _capture(self.lanes, batch_mode, use_shared)
+            if fusion == "adaptive":
+                for index in ("tp8", "v13", "v11"):
+                    name = "both" if index == "tp8" else f"both_{index}"
+                    self.graphs[b, name] = _capture(self.lanes, index, use_shared, "both")
+            elif fusion != "none":
+                self.graphs[b, fusion] = _capture(self.lanes, batch_mode, use_shared, fusion)
             if comparison:
                 self.graphs[b, "alternate"] = _capture(self.lanes, batch_mode, not use_shared)
             if on_capture:
@@ -129,7 +161,7 @@ class DeepSeekBatch:
         return self.cache.extend(token_ids)
 
     @torch.inference_mode()
-    def prepare(self, prompts, *, reference=None):
+    def prepare(self, prompts, *, reference=None, prefill_mode=None):
         """Prefill unmatched suffixes. The optional observer runs outside decode."""
         self._check()
         e = self.engine
@@ -139,6 +171,20 @@ class DeepSeekBatch:
         for ids in prompts:
             validate(ids, e.cfg.vocab_size, e.journal.cap)
         self.starts.clear()
+        if prefill_mode is None:
+            prefill_mode = getattr(self, "batch_prefill", "serial")
+        if prefill_mode not in ("serial", "strict", "paired"):
+            raise ValueError("unknown suffix prefill mode")
+        if reference is None and prefill_mode != "serial" and b > 1:
+            from .ds41_prefill import can_prefill, prefill_batch
+            lanes = self.lanes[:b]
+            if can_prefill(lanes, self.cache, prompts):
+                anchors, hits = prefill_batch(lanes, self.cache, prompts, strict=True,
+                                              paired=prefill_mode == "paired")
+                self.starts = [(BASE+len(ids), a, _ring_state(lane), [])
+                               for ids, a, lane in zip(prompts, anchors, lanes, strict=True)]
+                self.prepared_generation = self.cache.generation
+                return hits
         hits = [0] * b
         # Lane zero owns the prefill kernels. Fill it last so the final prefill
         # cannot overwrite any live lane. Snapshot odd tails before an observer.
@@ -170,9 +216,11 @@ class DeepSeekBatch:
             raise RuntimeError("prefix bank changed, prepare the batch again")
         if mode == "auto":
             if b > 1:
-                mode = self.batch_mode
+                mode = self.batch_mode if self.fusion == "none" else batch_plan(
+                    [s[0] - BASE for s in self.starts[:b]], self.fusion)
             else:
-                mode = single_plan(self.starts[0][0] - BASE)
+                mode = single_plan(self.starts[0][0] - BASE,
+                                   {m for size, m in self.graphs if size == 1})
                 if mode == "reindex" and (1, mode) not in self.graphs:
                     mode = "rows"
         if (b, mode) not in self.graphs:
@@ -222,7 +270,7 @@ class DeepSeekBatch:
             # case if one lane accepts six tokens while another accepts one.
             reserve = (limit + 4 if len(prompts) == 1 else ROUNDS * (limit - 1)) if limit > 1 else 0
             validate(p, e.cfg.vocab_size, e.journal.cap, reserve)
-        hits = self.prepare(prompts)
+        hits = self.prepare(prompts, prefill_mode=request.get("prefill_mode"))
         graph = self.reset(mode=request.get("plan", "auto"))
         output = [[] for _ in prompts]
         done = [False] * len(prompts)
@@ -282,10 +330,20 @@ def create(config):
     path = config["model_dir"]
     e = open_engine(path, config.get("max_seq_len", CAPACITY))
     try:
-        singles = capture_single(e, probe=config.get("capture_reindex", True))
+        native = (hasattr(e.normal_attn.lib, "ag_run_normal_tiles") and
+                  hasattr(e.target_moe.lib, "project_ffn_tp8_batch_bf16"))
+        optimized = config.get("optimized", native)
+        if optimized and not native:
+            raise ValueError("rebuild the matching TPOT41 operators for optimized execution")
+        singles = capture_single(e, probe=config.get("capture_reindex", True),
+                                 variants=config.get("variants", ("v11", "v14") if optimized else ()))
+        batch_mode = config.get("batch_mode", "tp8")
+        default_fusion = "adaptive" if optimized and batch_mode == "tp8" else "none"
         return DeepSeekBatch(e, PrefixKV(e, model_identity(path)), singles,
-                             config.get("batch_sizes", SIZES), config.get("batch_mode", "tp8"),
-                             shared_embed=config.get("shared_embed"))
+                             config.get("batch_sizes", SIZES), batch_mode,
+                             shared_embed=config.get("shared_embed"),
+                             fusion=config.get("fusion", default_fusion),
+                             batch_prefill=config.get("batch_prefill", "paired" if optimized else "serial"))
     except Exception:
         e.close()
         raise

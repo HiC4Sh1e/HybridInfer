@@ -9,7 +9,7 @@ import torch
 
 from hybridinfer.ds41 import BASE, CAPACITY, PrefixKV, validate
 from hybridinfer.ds41_multi_bench import flags, prompts_for
-from hybridinfer.ds41_runtime import DeepSeekBatch, controls, single_plan
+from hybridinfer.ds41_runtime import DeepSeekBatch, batch_plan, controls, single_plan
 
 
 def engine():
@@ -42,6 +42,54 @@ class TestPrefix(unittest.TestCase):
     def test_single_plan(self):
         self.assertEqual([single_plan(k * 1024) for k in (6, 16, 64, 128, 256, 512)],
                          ["tp8", "tp8", "rows", "reindex", "rows", "rows"])
+        self.assertEqual([single_plan(k * 1024, {"tp8", "v11"}) for k in (6, 16, 64, 128, 256, 512)],
+                         ["tp8", "tp8", "v11", "v11", "v11", "v11"])
+        self.assertEqual([single_plan(k * 1024, {"tp8", "v11", "v13"})
+                          for k in (1, 6, 16, 32, 64, 128, 256, 512)],
+                         ["tp8", "v13", "v13", "tp8", "v11", "v11", "v11", "v11"])
+        self.assertEqual([single_plan(n, {"tp8", "v11", "v13", "v14"})
+                          for n in (6143, 6144, 16384, 16385, 65535, 65536, 524288)],
+                         ["tp8", "v14", "v14", "tp8", "tp8", "v11", "v11"])
+        self.assertEqual(batch_plan([6144, 16384], "adaptive"), "both_v13")
+        self.assertEqual(batch_plan([6144, 65536], "adaptive"), "both")
+        self.assertEqual(batch_plan([65536, 524288], "adaptive"), "both_v11")
+        self.assertEqual(batch_plan([6144, 16384], "moe"), "moe")
+
+    def test_known_sequence_rejects_shared_corruption(self):
+        from hybridinfer.ds41_guard import check_reference
+        pk = np.zeros((2, 1, 10), dtype="<i8")
+        pk.view("<i4")[:, :, 1] = 6
+        starts = [(7168, torch.tensor([35]), None, None)]
+        with patch("hybridinfer.ds41_guard._agree", lambda e, fail: fail):
+            with self.assertRaisesRegex(RuntimeError, "known repeat"):
+                check_reference(None, pk, starts)
+            pk[:, 0, 4:] = np.resize([406, 345, 420, 334], (2, 6))
+            check_reference(None, pk, starts)
+
+    @patch("hybridinfer.ds41_runtime.DeepSeekBatch")
+    @patch("hybridinfer.ds41_runtime.capture_single")
+    @patch("hybridinfer.ds41_runtime.model_identity", return_value="test")
+    @patch("hybridinfer.ds41_runtime.open_engine")
+    def test_optimized_factory(self, open_engine, identity, capture, worker):
+        from hybridinfer.ds41_runtime import create
+        e = open_engine.return_value
+        e.normal_attn.lib = NS(ag_run_normal_tiles=True)
+        e.target_moe.lib = NS(project_ffn_tp8_batch_bf16=True)
+        create(dict(model_dir="fake"))
+        self.assertEqual(capture.call_args.kwargs["variants"], ("v11", "v14"))
+        self.assertEqual(worker.call_args.kwargs["fusion"], "adaptive")
+        self.assertEqual(worker.call_args.kwargs["batch_prefill"], "paired")
+        create(dict(model_dir="fake", optimized=False))
+        self.assertEqual(capture.call_args.kwargs["variants"], ())
+        self.assertEqual(worker.call_args.kwargs["fusion"], "none")
+        self.assertEqual(worker.call_args.kwargs["batch_prefill"], "serial")
+        e.target_moe.lib = NS()
+        create(dict(model_dir="fake"))
+        self.assertEqual(capture.call_args.kwargs["variants"], ())
+        self.assertEqual(worker.call_args.kwargs["fusion"], "none")
+        self.assertEqual(worker.call_args.kwargs["batch_prefill"], "serial")
+        with self.assertRaisesRegex(ValueError, "rebuild"):
+            create(dict(model_dir="fake", optimized=True))
 
     def test_admission_and_suffix_rollback(self):
         e = engine()
@@ -83,6 +131,28 @@ class TestPrefix(unittest.TestCase):
             self.assertEqual(e.model.layers[0].attn.kv[0, 513, 0], 5)
             self.assertEqual(e.model.layers[0].attn.kv[0, 514, 0], 0)
             self.assertEqual(e.model.hash.history[0], BASE+4)
+
+    @patch("hybridinfer.ds41_runtime.set_plan")
+    @patch("hybridinfer.ds41_runtime.fork_lane", side_effect=lambda e: engine())
+    @patch("hybridinfer.ds41_runtime._capture")
+    @patch("hybridinfer.ds41_runtime._restore_rings")
+    def test_adaptive_graphs_and_explicit_reference(self, restore, capture, fork, plan):
+        e = engine()
+        capture.side_effect = lambda lanes, mode, shared, fusion="none": (mode, shared, fusion)
+        worker = DeepSeekBatch(e, PrefixKV(e, "checkpoint"), {}, (2, 4), fusion="adaptive")
+        worker._check = lambda: None
+        worker.prepared_generation = worker.cache.generation
+        for lane in worker.lanes:
+            lane._seed_graph_state = lambda pos, anchor: None
+        worker.starts = [(BASE+n, None, {}, []) for n in (6144, 16384, 65536, 131072)]
+        self.assertEqual(worker.reset(2), ("v13", False, "both"))
+        self.assertEqual(worker.reset(2, "tp8"), ("tp8", False, "none"))
+        self.assertEqual(worker.reset(4), ("tp8", True, "both"))
+        worker.starts.reverse()
+        self.assertEqual(worker.reset(2), ("v11", False, "both"))
+        self.assertEqual(capture.call_count, 8)
+        with self.assertRaisesRegex(ValueError, "empty"):
+            batch_plan([], "adaptive")
 
     def test_no_silent_truncation(self):
         ids = [0] * 524288
@@ -132,7 +202,7 @@ class TestPrefix(unittest.TestCase):
         worker.engine.eos_id = 99
         worker.engine.reducer = NS(check=lambda: None)
         worker._check = lambda: None
-        worker.prepare = lambda ids: [0, 0]
+        worker.prepare = lambda ids, **kw: [0, 0]
         worker.reset = lambda **kw: NS(enqueue=lambda j: None, read=lambda j: ref[j])
         worker.starts = [(1028, torch.tensor(i), None, None) for i in (5, 6)]
         response = worker.infer(dict(token_ids=[[1]*4, [2]*4], max_new_tokens=4))
