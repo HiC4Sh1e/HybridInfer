@@ -22,6 +22,20 @@ def _pack(blob):
     return b64encode(blob).decode("ascii")
 
 
+def pack_page(page):
+    return _pack(page.cpu().contiguous().view(torch.uint8).numpy().tobytes())
+
+
+def unpack_page(data, template):
+    raw = bytearray(b64decode(data, validate=True))
+    if len(raw) != template.nbytes:
+        raise ValueError("corrupt KV page")
+    page = torch.frombuffer(raw, dtype=template.dtype).view_as(template)
+    if not torch.isfinite(page).all().item():
+        raise ValueError("non-finite KV page")
+    return page
+
+
 @torch.inference_mode()
 def export_state(engine):
     """Export only referenced pages, including unconsumed anchors."""
@@ -35,7 +49,7 @@ def export_state(engine):
     if not all(type(key) in (str,int) for key in engine.active_ids):
         raise ValueError("restart requires string or integer request IDs")
     return dict(version=1, model=_model_tag(engine), serial=engine._serial,
-                pages=[_pack(pages.data[i].cpu().view(torch.uint8).numpy().tobytes()) for i in used],
+                pages=[pack_page(pages.data[i]) for i in used],
                 prefixes=[[_pack(k),row(c)] for k,c in engine.prefixes.entries.items()],
                 active=[[k,row(c)] for k,c in engine._active.items()])
 
@@ -75,13 +89,7 @@ def prepare_state(engine, state):
     if len(state["pages"]) > pool.capacity:
         raise ValueError("invalid page count")
     for i, data in enumerate(state["pages"]):
-        raw = bytearray(b64decode(data, validate=True))
-        if len(raw) != pool.data[i].nbytes:
-            raise ValueError("corrupt KV page")
-        page = torch.frombuffer(raw, dtype=engine.dtype).view_as(pool.data[i])
-        if not torch.isfinite(page).all().item():
-            raise ValueError("non-finite KV page")
-        pool.data[i].copy_(page)
+        pool.data[i].copy_(unpack_page(data, pool.data[i]))
 
     def restore(fields):
         page, length, token, fresh = fields

@@ -1,10 +1,19 @@
 """Single-owner, continuous-batch runtime with explicit prompt admission."""
+from dataclasses import dataclass
 from typing import Sequence
 
 import torch
 
 from .cache import Cursor, PrefixStore, WindowPages, encode_ids
 from .model import EngineConfig, LocalDecoder
+
+
+@dataclass(frozen=True)
+class PartialPrefill:
+    """Private sliding window for the single unfinished FIFO head."""
+    offset: int
+    hits: int
+    state: torch.Tensor
 
 
 class Engine:
@@ -42,17 +51,53 @@ class Engine:
         if self.device.type != "cpu":
             getattr(torch, self.device.type).synchronize(self.device)
 
+    def _history(self, hit):
+        return self.pages.data[hit.page].clone() if hit else torch.zeros_like(self.pages.data[0])
+
+    def _consume(self, suffix, history, count, final):
+        states = history.unsqueeze(0)
+        lens = torch.tensor([min(self.config.window, count)], device=self.device, dtype=torch.long)
+        ids = torch.frombuffer(bytearray(suffix), dtype=torch.int32).view(1, -1).long().to(self.device)
+        for part in ids.split(self.config.prefill_chunk, dim=1):
+            hidden, states, lens = self.model.prefill(part, states, lens)
+        return states[0], self.model.predict(hidden)[0] if final else None
+
     def _extend(self, key, hit):
         """Run every chunk of one prompt at B=1, then return its page and anchor."""
         count = hit.length if hit else 0
-        states = (self.pages.data[hit.page].unsqueeze(0).clone() if hit
-                  else torch.zeros_like(self.pages.data[:1]))
-        lens = torch.tensor([min(self.config.window, count)], device=self.device, dtype=torch.long)
-        raw = bytearray(key[4*count:])
-        ids = torch.frombuffer(raw, dtype=torch.int32).view(1, -1).long().to(self.device)
-        for part in ids.split(self.config.prefill_chunk, dim=1):
-            hidden, states, lens = self.model.prefill(part, states, lens)
-        return states[0], self.model.predict(hidden)[0]
+        return self._consume(key[4*count:], self._history(hit), count, True)
+
+    @torch.inference_mode()
+    def _admit_chunk(self, rid, ids, partial, budget):
+        """Advance an already validated scheduler request without exposing a partial row."""
+        self._require_open()
+        if rid in self._active or len(self._active) >= self.config.max_batch_size:
+            raise ValueError("invalid chunk admission")
+        if partial is None:
+            hit = self.prefixes.match(encode_ids(ids, self.config))
+            hits = offset = hit.length if hit else 0
+            if hits == len(ids):
+                self._active[rid] = Cursor(self.pages.share(hit.page), hits, hit.anchor)
+                self._counters["prefix_hits"] += hits
+                return None, hits, 0
+            history = self._history(hit)
+        else:
+            hits, offset, history = partial.hits, partial.offset, partial.state
+        end = min(len(ids), offset + budget)
+        suffix = encode_ids(ids[offset:end], self.config)
+        state, anchor = self._consume(suffix, history, offset, end == len(ids))
+        self._counters["prefill_tokens"] += end - offset
+        if anchor is None:
+            return PartialPrefill(end, hits, state), hits, end - offset
+        page = self.pages.acquire()
+        try:
+            self.pages.data[page].copy_(state)
+        except Exception:
+            self.pages.drop(page)
+            raise
+        self._active[rid] = Cursor(page, end, anchor)
+        self._counters["prefix_hits"] += hits
+        return None, hits, end - offset
 
     @torch.inference_mode()
     def prime(self, token_ids: Sequence[int]) -> int:

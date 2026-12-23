@@ -7,11 +7,12 @@ from pathlib import Path
 import torch
 import torch.distributed as dist
 
-from .ds41 import (BASE, PrefixKV, _ring_state, capture_single,
+from .ds41 import (BASE, PREFILL_CHUNK, PrefixKV, _ring_state, capture_single, check_prefill_chunk,
                    model_identity, open_engine, prefill, sync)
 
 
 def launch():
+    chunk = check_prefill_chunk(int(os.getenv("DS41_PREFILL_CHUNK", PREFILL_CHUNK)))
     if os.getenv("DS41_STAGE") == "trial":
         from .ds41_trials import trial_options
         trial_options()  # Reject obsolete experiments before launching any workers.
@@ -36,8 +37,9 @@ def launch():
         engine = open_engine(root)
         try:
             megamla.record("loaded", seconds=time.perf_counter() - start, capacity=engine.journal.cap,
+                           prefill_chunk=chunk,
                            dtype="bf16", torch=torch.__version__, torch_npu=torch_npu.__version__)
-            run(engine, megamla, PrefixKV(engine, model_identity(root)))
+            run(engine, megamla, PrefixKV(engine, model_identity(root), prefill_chunk=chunk))
         finally:
             engine.close()
     finally:
@@ -84,6 +86,9 @@ def run(e, bench, cache):
     if bench.STEPS < 1 or bench.REPS < 3 or BASE + max(lengths) + 6 * max(bench.STEPS, 6) > e.stop_pos:
         raise ValueError("unsafe number of verification rounds or insufficient repetitions")
     stage = os.getenv("DS41_STAGE", "single")
+    if stage == "chunked":
+        from .ds41_chunk_check import run
+        return run(e, bench, cache, graphs, root, lengths)
     if stage == "trial":
         from .ds41_trials import run
         return run(e, bench, cache, graphs, root, lengths)

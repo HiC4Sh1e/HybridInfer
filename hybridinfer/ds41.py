@@ -4,7 +4,7 @@ One scheduler owns all eight ranks. Every rank must receive the same requests
 in the same order. The external TPOT41 checkout supplies the model and kernels.
 """
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 import json
@@ -18,6 +18,14 @@ CAPACITY = 526336
 BASE = 1024
 ROUNDS = 6
 SIZES = (1, 2, 4, 8)
+PREFILL_CHUNK = 4096
+
+
+def check_prefill_chunk(value):
+    # Do not change the native 128-token math tiles or introduce extra odd C2 tails.
+    if type(value) is not int or value <= 0 or value % 128:
+        raise ValueError("prefill_chunk must be a positive multiple of 128")
+    return value
 
 
 def digest(ids):
@@ -97,6 +105,10 @@ class PrefixKV:
     state: dict | None = None
     anchor: torch.Tensor | None = None
     generation: int = 0
+    prefill_chunk: int = field(default=PREFILL_CHUNK, kw_only=True)
+
+    def __post_init__(self):
+        check_prefill_chunk(self.prefill_chunk)
 
     def invalidate(self):
         self.generation += 1
@@ -195,8 +207,8 @@ class PrefixKV:
             self.invalidate()
             e._restore_base_1024()
         self.generation += 1
-        for lo in range(hit, len(ids), 4096):
-            hi = min(len(ids), lo + 4096)
+        for lo in range(hit, len(ids), self.prefill_chunk):
+            hi = min(len(ids), lo + self.prefill_chunk)
             anchor = prefill(e, ids[lo:hi], BASE + lo)
             if progress:
                 torch.npu.synchronize()
@@ -205,22 +217,43 @@ class PrefixKV:
         return hit
 
     def admit(self, ids):
-        """Return anchor and true reused token count. Leave a suffix for prefill."""
+        """Blocking admission used by single-request callers and benchmarks."""
+        for _, matched, anchor in self.admit_chunks(ids):
+            if anchor is not None:
+                return anchor, matched
+        raise RuntimeError("prefill ended without a terminal anchor")
+
+    def admit_chunks(self, ids):
+        """Yield (processed prompt tokens, initial cache hit, terminal anchor or None).
+
+        A suspended iterator owns the live scratch state. A new admission or a
+        change to the pinned prefix invalidates it, including a full cache hit.
+        """
         e = self.engine
+        ids = tuple(ids)
         validate(ids, e.cfg.vocab_size, e.journal.cap)
+        budget = check_prefill_chunk(self.prefill_chunk)
         matched = self.match(ids)
+        self.generation += 1
         if matched == len(ids) and self.anchor is not None:
             self.restore()
-            return self.anchor.clone(), matched
+            yield matched, matched, self.anchor.clone()
+            return
         if matched and matched < len(ids):
             self.restore()
         else:
             self.invalidate()
             e._restore_base_1024()
             matched = 0
-        self.generation += 1
-        anchor = prefill(e, ids[matched:], BASE + matched)
-        return anchor, matched
+        generation = self.generation
+        for lo in range(matched, len(ids), budget):
+            if generation != self.generation:
+                raise RuntimeError("prefix bank changed during chunked prefill")
+            end = min(lo + budget, len(ids))
+            anchor = prefill(e, ids[lo:end], BASE + lo)
+            # TPOT41 returns a candidate even for a partial prompt. Never seed
+            # decode from it or feed it into the next chunk.
+            yield end, matched, anchor if end == len(ids) else None
 
 
 def open_engine(model_dir, capacity=CAPACITY):

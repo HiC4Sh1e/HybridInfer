@@ -28,6 +28,7 @@ def engine():
             for key in (a.keys, a.kv):
                 key[:, start_pos//a.r:end//a.r] = ids[0, -1]
         draft.position = model.position = model.hash.position = end
+        model.layers[0].attn.tail = ids[:, -1:].clone() if end % 2 else None
         draft.stages[1].ring.fill_(end)
         journal.rings.fill_(end)
         model.hash.history.fill_(end)
@@ -39,6 +40,82 @@ def engine():
 
 
 class TestPrefix(unittest.TestCase):
+    def _chunk_worker(self, b, budget=128):
+        e = engine()
+        e.model.head = object()
+        e.reducer = NS(check=lambda: None)
+        e.eos_id = 127
+        w = DeepSeekBatch.__new__(DeepSeekBatch)
+        w.engine, w.cache = e, PrefixKV(e, "test", prefill_chunk=budget)
+        w._check = lambda: None
+        w.lanes = [e] + [engine() for _ in range(b-1)]
+        for lane in w.lanes:
+            lane.model.head, lane.reducer = e.model.head, e.reducer
+            lane.journal.bank = torch.zeros(1)
+            lane._seed_graph_state = lambda pos, anchor: None
+        w.starts = []
+        w.fusion, w.batch_mode = "adaptive", "tp8"
+        w.graphs = {(b, "tp8"): object(), (b, "both"): object()}
+        return w
+
+    def test_chunked_prefill_odd_tail_and_exact_hit(self):
+        w = self._chunk_worker(2)
+        prefix = [1, 2, 3, 4]
+        w.pin(prefix)
+        prompts = [prefix, prefix + [5]*128 + [6]*128 + [7]]
+        with patch.object(w.engine, "_prefill_tokens", wraps=w.engine._prefill_tokens) as calls:
+            chunks = w.prepare_chunks(prompts)
+            first = next(chunks)
+            self.assertFalse(torch.is_inference_mode_enabled())
+            self.assertEqual((first.slot, first.cache_hits, first.processed, first.remaining),
+                             (1, 4, 132, 129))
+            with self.assertRaisesRegex(ValueError, "no prepared"):
+                w.reset()
+            prompts[1][-1] = 42
+            events = [first, *chunks]
+            self.assertEqual([c.kwargs["start_pos"] for c in calls.call_args_list],
+                             [BASE+4, BASE+132, BASE+260])
+            self.assertEqual([c.args[0].shape[0] for c in calls.call_args_list], [1]*3)
+        self.assertEqual([ev.chunk_tokens for ev in events], [128, 128, 1, 0])
+        self.assertEqual([ev.batch_ready for ev in events], [False]*3 + [True])
+        self.assertEqual([x[1].item() for x in w.starts], [5, 8])
+        self.assertEqual(w.starts[1][3][0][1].item(), 7)
+        self.assertIs(w.reset(), w.graphs[2, "both"])
+
+    def test_prefill_abort_and_stale_iterators(self):
+        w = self._chunk_worker(1)
+        prompts = [[5]*300]
+        job = w.prepare_chunks(prompts)
+        next(job)
+        job.close()
+        with self.assertRaisesRegex(ValueError, "no prepared"):
+            w.reset()
+        for change in (lambda: w.prepare([[3, 4]]), lambda: w.pin([1, 2]),
+                       lambda: w.cache.invalidate()):
+            stale = w.prepare_chunks(prompts)
+            next(stale)
+            change()
+            with self.assertRaisesRegex(RuntimeError, "stale"):
+                next(stale)
+        self.assertEqual(w.prepare(prompts), [0])
+        self.assertEqual(w.starts[0][1].item(), 6)
+
+    def test_prefill_chunk_budget_and_continuation(self):
+        from hybridinfer.ds41_runtime import create
+        for n in (None, False, 0, -128, 63, 255, 128.0):
+            with self.assertRaisesRegex(ValueError, "prefill_chunk"):
+                create(dict(model_dir="fake", prefill_chunk=n))
+        w = self._chunk_worker(1)
+        e = w.engine
+        with patch.object(e, "_prefill_tokens", wraps=e._prefill_tokens) as calls:
+            w.pin([1]*258)
+            self.assertEqual([c.args[0].shape[1] for c in calls.call_args_list], [128, 128, 2])
+        it = w.cache.admit_chunks([1]*516)
+        self.assertEqual(next(it), (386, 258, None))
+        w.cache.admit([1]*258)
+        with self.assertRaisesRegex(RuntimeError, "prefix bank"):
+            next(it)
+
     def test_single_plan(self):
         self.assertEqual([single_plan(k * 1024) for k in (6, 16, 64, 128, 256, 512)],
                          ["tp8", "tp8", "rows", "reindex", "rows", "rows"])
@@ -99,22 +176,8 @@ class TestPrefix(unittest.TestCase):
     def test_serial_prefill_retains_batched_decode_and_slot_order(self):
         for b in (1, 2, 4, 8):
             with self.subTest(batch=b):
-                e = engine()
-                e.model.head = object()
-                e.reducer = NS(check=lambda: None)
-                e.eos_id = 127
-                w = DeepSeekBatch.__new__(DeepSeekBatch)
-                w.engine, w.cache = e, PrefixKV(e, "test")
-                w._check = lambda: None
-                w.lanes = [e] + [engine() for _ in range(b-1)]
-                for lane in w.lanes:
-                    lane.model.head, lane.reducer = e.model.head, e.reducer
-                    lane.journal.bank = torch.zeros(1)
-                    lane._seed_graph_state = lambda pos, anchor: None
-                w.starts = []
-                w.fusion, w.batch_mode = "adaptive", "tp8"
-                graph = object()
-                w.graphs = {(b, "tp8"): object(), (b, "both"): graph}
+                w = self._chunk_worker(b)
+                e = w.engine
                 prefix = [9, 8, 7, 6]
                 w.pin(prefix)
                 prompts = [prefix + [10+j]*128 for j in range(b)]
@@ -125,7 +188,7 @@ class TestPrefix(unittest.TestCase):
                                      [(1, 128)] * b)
                 self.assertEqual(result["cache_hits"], [4] * b)
                 self.assertEqual(result["token_ids"], [[11+j] for j in range(b)])
-                self.assertIs(w.reset(), graph if b > 1 else w.graphs[b, "tp8"])
+                self.assertIs(w.reset(), w.graphs[b, "both" if b > 1 else "tp8"])
                 for j, lane in enumerate(w.lanes):
                     self.assertEqual(lane.model.layers[0].attn.kv[0, 513, 0], 6)
                     self.assertEqual(lane.model.layers[0].attn.kv[0, 514, 0], 10+j)

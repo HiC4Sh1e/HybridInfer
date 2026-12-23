@@ -6,6 +6,8 @@
 
 **Prefill 固定为 B1。** 两种后端仍可一次提交多条请求。引擎逐条预填未命中的部分，完整命中可直接复用。准备好各自的 KV 后，完整模型仍可按 B1、B2、B4、B8 解码。无需把解码批量改为 1。旧版 DS41 的 `batch_prefill` 或 `prefill_mode` 指定 `paired`、`strict` 时会告警并按 `serial` 执行。
 
+**[Chunked Prefill 配置与对照结果](benchmarks/CHUNKED-PREFILL.md)**。完整模型默认每块最多 4096 个新 token，`create` 的 `prefill_chunk` 可改为 128 的正整数倍。`prepare_chunks()` 可逐块推进，`infer()` 自动跑完。轻量引擎用 `ContinuousBatcher(engine, chunked_prefill=True)` 开启按轮预算，长请求分块期间已准入请求仍可解码。两条路径均保持单请求预填。
+
 [6K–512K 的 24 组重复序列](benchmarks/ds41-optimized.csv)在本次八卡回放中全部匹配独立 TP8。B1 图解码 TPOT 比同场纯 TP8 降低 0.128%–5.020%，B8 吞吐比同批量分块图增加 5.90%–10.26%。6K 和 16K 的差距很小，短序列候选 V14 只在一次加载内做了 20 对交替回放。下文的轻量模型数据只适用于 CPU 回归和小模型实验。
 
 默认模型是可复现的随机权重 Transformer，2 层、2 个头、隐藏维度 32、滑窗 32、词表 256。可通过 `EngineConfig(checkpoint=...)` 加载相同架构的可信权重。测试中的 512K 表示处理了 524,288 个输入 token，每个位置只关注局部窗口。生成的 token 用于对照执行结果，不能用来评估语言能力或预测大模型延迟。

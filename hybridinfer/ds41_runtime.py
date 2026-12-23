@@ -3,14 +3,27 @@ from __future__ import annotations
 
 import time
 import warnings
+from dataclasses import dataclass
 
 import numpy as np
 import torch
 
-from .ds41 import (BASE, CAPACITY, ROUNDS, SIZES, PrefixKV, capture_single, model_identity,
+from .ds41 import (BASE, CAPACITY, PREFILL_CHUNK, ROUNDS, SIZES, PrefixKV, capture_single,
+                   check_prefill_chunk, model_identity,
                    open_engine, set_plan, sync, validate, _ring_state, _restore_rings)
 from .ds41_batch import prepare_batch, batch_step
 from .ds41_slots import fork_lane, copy_prefix
+
+
+@dataclass(frozen=True)
+class PrefillProgress:
+    """Host-side scheduling progress. Counts exclude the permanent system prefix."""
+    slot: int
+    cache_hits: int
+    chunk_tokens: int
+    processed: int
+    remaining: int
+    batch_ready: bool
 
 
 def _serial_prefill(mode):
@@ -166,12 +179,24 @@ class DeepSeekBatch:
     @torch.inference_mode()
     def pin(self, token_ids):
         self._check()
-        self.starts.clear()
+        self.starts = []
         return self.cache.extend(token_ids)
 
     @torch.inference_mode()
     def prepare(self, prompts, *, reference=None, prefill_mode=None):
-        """Admit one prompt at a time, preserving the requested decode order."""
+        """Drain incremental B1 preparation, preserving the requested decode order."""
+        hits = [0] * len(prompts)
+        for event in self.prepare_chunks(prompts, reference=reference, prefill_mode=prefill_mode):
+            hits[event.slot] = event.cache_hits
+        return hits
+
+    @torch.inference_mode()
+    def prepare_chunks(self, prompts, *, reference=None, prefill_mode=None):
+        """Advance one B1 chunk per next(). All ranks must advance in lockstep.
+
+        No graph is ready until the final event. To abandon preparation, close
+        the iterator and submit a new batch. No extra NPU sync per chunk.
+        """
         self._check()
         if prefill_mode is not None:
             _serial_prefill(prefill_mode)
@@ -179,16 +204,26 @@ class DeepSeekBatch:
         b = len(prompts)
         if (b, self.batch_mode) not in self.graphs:
             raise ValueError("batch was not captured")
+        prompts = tuple(tuple(ids) for ids in prompts)
         for ids in prompts:
             validate(ids, e.cfg.vocab_size, e.journal.cap)
-        self.starts.clear()
-        hits = [0] * b
+        # A fresh object gives each iterator ownership even if another prepare
+        # or pin later reuses the identical prefix and positions.
+        self.starts = pending = []
         # Lane zero owns the prefill kernels. Fill it last so the final prefill
         # cannot overwrite any live lane. Snapshot odd tails before an observer.
         starts = [None] * b
         for j in reversed(range(b)):
             ids = prompts[j]
-            anchor, hits[j] = self.cache.admit(ids)
+            previous = None
+            for end, hit, anchor in self.cache.admit_chunks(ids):
+                count = end - (hit if previous is None else previous)
+                if anchor is not None:
+                    break
+                previous = end
+                generation = self.cache.generation
+                yield PrefillProgress(j, hit, count, end, len(ids) - end, False)
+                self._check_progress(pending, generation)
             anchor = anchor.clone()
             pos = BASE + len(ids)
             if j:
@@ -199,9 +234,18 @@ class DeepSeekBatch:
             starts[j] = pos, anchor, state, tails
             if reference is not None:
                 reference(j, state, pos, anchor)
-        self.starts = starts
-        self.prepared_generation = self.cache.generation
-        return hits
+            generation = self.cache.generation
+            if j == 0:
+                self.starts = starts
+                self.prepared_generation = generation
+            yield PrefillProgress(j, hit, count, end, 0, j == 0)
+            if j:
+                self._check_progress(pending, generation)
+
+    def _check_progress(self, pending, generation):
+        self._check()
+        if self.starts is not pending or self.cache.generation != generation:
+            raise RuntimeError("stale prefill iterator; prepare the batch again")
 
     @torch.inference_mode()
     def reset(self, size=None, mode="auto"):
@@ -326,6 +370,7 @@ def create(config):
     """Run inside each initialized HCCL worker on the matching device."""
     path = config["model_dir"]
     prefill_mode = _serial_prefill(config.get("batch_prefill", "serial"))
+    chunk = check_prefill_chunk(config.get("prefill_chunk", PREFILL_CHUNK))
     e = open_engine(path, config.get("max_seq_len", CAPACITY))
     try:
         native = (hasattr(e.normal_attn.lib, "ag_run_normal_tiles") and
@@ -337,7 +382,7 @@ def create(config):
                                  variants=config.get("variants", ("v11", "v14") if optimized else ()))
         batch_mode = config.get("batch_mode", "tp8")
         default_fusion = "adaptive" if optimized and batch_mode == "tp8" else "none"
-        return DeepSeekBatch(e, PrefixKV(e, model_identity(path)), singles,
+        return DeepSeekBatch(e, PrefixKV(e, model_identity(path), prefill_chunk=chunk), singles,
                              config.get("batch_sizes", SIZES), batch_mode,
                              shared_embed=config.get("shared_embed"),
                              fusion=config.get("fusion", default_fusion),
