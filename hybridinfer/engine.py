@@ -1,5 +1,4 @@
 """Single-owner, continuous-batch runtime with explicit prompt admission."""
-from collections import defaultdict
 from typing import Sequence
 
 import torch
@@ -43,26 +42,17 @@ class Engine:
         if self.device.type != "cpu":
             getattr(torch, self.device.type).synchronize(self.device)
 
-    def _extend(self, items):
-        # Prompts in a bucket have the same number of missing tokens. Their
-        # cached histories need not have the same absolute position.
-        histories, valid, chunks = [], [], []
-        for key, hit in items:
-            count = hit.length if hit else 0
-            chunks.append(key[4*count:])
-            valid.append(min(self.config.window, count))
-            histories.append(self.pages.data[hit.page] if hit else None)
-        if any(h is not None for h in histories):
-            zero = torch.zeros_like(self.pages.data[0])
-            states = torch.stack([zero if h is None else h for h in histories])
-        else:
-            states = self.pages.data.new_zeros((len(items), *self.pages.data.shape[1:]))
-        lens = torch.tensor(valid, device=self.device, dtype=torch.long)
-        raw = bytearray(b"".join(chunks))
-        ids = torch.frombuffer(raw, dtype=torch.int32).view(len(items), -1).long().to(self.device)
+    def _extend(self, key, hit):
+        """Run every chunk of one prompt at B=1, then return its page and anchor."""
+        count = hit.length if hit else 0
+        states = (self.pages.data[hit.page].unsqueeze(0).clone() if hit
+                  else torch.zeros_like(self.pages.data[:1]))
+        lens = torch.tensor([min(self.config.window, count)], device=self.device, dtype=torch.long)
+        raw = bytearray(key[4*count:])
+        ids = torch.frombuffer(raw, dtype=torch.int32).view(1, -1).long().to(self.device)
         for part in ids.split(self.config.prefill_chunk, dim=1):
             hidden, states, lens = self.model.prefill(part, states, lens)
-        return states, self.model.predict(hidden)
+        return states[0], self.model.predict(hidden)[0]
 
     @torch.inference_mode()
     def prime(self, token_ids: Sequence[int]) -> int:
@@ -72,8 +62,8 @@ class Engine:
         hit = self.prefixes.match(key)
         count = len(key)//4
         if hit is None or hit.length != count:
-            states, anchors = self._extend([(key, hit)])
-            self.prefixes.add(key, states[0], anchors[0])
+            state, anchor = self._extend(key, hit)
+            self.prefixes.add(key, state, anchor)
             self._counters["prime_tokens"] += count - (hit.length if hit else 0)
         return count
 
@@ -97,21 +87,16 @@ class Engine:
         keys = [encode_ids(ids, self.config) for ids in prompts]
         hits = [self.prefixes.match(key) for key in keys]
         counts = [h.length if h else 0 for h in hits]
-        buckets = defaultdict(list)
         fresh = {}
         try:
             for i, (key, hit) in enumerate(zip(keys, hits)):
-                missing = len(key)//4-counts[i]
-                if missing:
-                    buckets[missing].append(i)
-                else:
+                if hit and hit.length == len(key)//4:
                     fresh[i] = Cursor(self.pages.share(hit.page), hit.length, hit.anchor)
-            for indices in buckets.values():
-                states, anchors = self._extend([(keys[i],hits[i]) for i in indices])
-                for j, i in enumerate(indices):
-                    page = self.pages.acquire()
-                    fresh[i] = Cursor(page, len(keys[i])//4, anchors[j])
-                    self.pages.data[page].copy_(states[j])
+                    continue
+                state, anchor = self._extend(key, hit)
+                page = self.pages.acquire()
+                fresh[i] = Cursor(page, len(key)//4, anchor)
+                self.pages.data[page].copy_(state)
             if cache_prompts:
                 for i, key in enumerate(keys):
                     self.prefixes.remember(key, fresh[i])

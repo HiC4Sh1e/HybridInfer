@@ -1,6 +1,20 @@
 """Offline matrix coverage and evidence checks. No target hardware required."""
 from importlib.util import find_spec
+import os
 import unittest
+from unittest.mock import patch
+
+
+class TrialOptionsTests(unittest.TestCase):
+    def test_disabled_prefill_options_fail_before_worker_launch(self):
+        from hybridinfer.ds41_bench import launch
+        from hybridinfer.ds41_trials import trial_options
+        for name in ("prefill", "strict", "paired", "grouped"):
+            with patch.dict(os.environ, DS41_STAGE="trial", DS41_OPTIONS="smoke," + name):
+                with self.assertRaisesRegex(ValueError, "B=1"):
+                    launch()
+        with patch.dict(os.environ, DS41_OPTIONS="both_v11,smoke"):
+            self.assertEqual(trial_options(), {"both_v11", "smoke"})
 
 
 @unittest.skipUnless(find_spec("hybridrsi"), "requires HybridRSI offline analysis")

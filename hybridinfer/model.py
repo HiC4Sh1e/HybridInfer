@@ -106,8 +106,10 @@ class LocalDecoder(nn.Module):
         return F.linear(_rms(x[:, -1]), self.lm_head).argmax(-1)
 
     def prefill(self, ids, history, valid):
-        """Consume one chunk. History is [B, layers, 2, heads, W, head_dim]."""
+        """Consume one request chunk. History is [1, layers, 2, heads, W, head_dim]."""
         b, n = ids.shape
+        if b != 1 or history.size(0) != 1 or valid.size(0) != 1:
+            raise ValueError("prefill expects one sequence (B=1)")
         w, h = self.cfg.window, self.cfg.heads
         pad = -n % w
         x = F.embedding(F.pad(ids, (0, pad)), self.embedding)

@@ -4,6 +4,7 @@ import json
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import torch
 import torch.nn.functional as F
@@ -64,6 +65,21 @@ class TestEngine(unittest.TestCase):
                     actual = engine.pages.data[cur.page,:,:,:,-len(ids):]
                     torch.testing.assert_close(actual,state,atol=4e-6,rtol=1e-4)
                     ids.append(token)
+
+    def test_only_prefill_is_serial(self):
+        e = Engine(EngineConfig(prefill_chunk=3))
+        self.addCleanup(e.close)
+        for b in (1, 2, 4, 8):
+            with self.subTest(batch=b), patch.object(e.model, "prefill", wraps=e.model.prefill) as calls:
+                prompts = [[1, 2, 3, j] for j in range(b)]
+                self.assertEqual(e.prefill(prompts), [0] * b)
+                self.assertEqual([tuple(c.args[0].shape) for c in calls.call_args_list],
+                                 [(1, 3), (1, 1)] * b)
+                with patch.object(e, "decode_fn", wraps=e.decode_fn) as decode:
+                    self.assertEqual(len(e.decode(2)), b)
+                    self.assertEqual(decode.call_args.args[0].shape[0], b)
+        with self.assertRaisesRegex(ValueError, "B=1"):
+            e.model.prefill(torch.ones(2, 1), e.pages.data[:2], torch.zeros(2))
 
     def test_ragged_prefix_hits_and_misses(self):
         e = Engine(EngineConfig(window=8,prefill_chunk=11))

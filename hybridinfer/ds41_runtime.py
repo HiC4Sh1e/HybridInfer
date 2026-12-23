@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+import warnings
 
 import numpy as np
 import torch
@@ -10,6 +11,16 @@ from .ds41 import (BASE, CAPACITY, ROUNDS, SIZES, PrefixKV, capture_single, mode
                    open_engine, set_plan, sync, validate, _ring_state, _restore_rings)
 from .ds41_batch import prepare_batch, batch_step
 from .ds41_slots import fork_lane, copy_prefix
+
+
+def _serial_prefill(mode):
+    """Keep legacy request dictionaries usable without enabling grouped kernels."""
+    if mode in ("paired", "strict"):
+        warnings.warn(f"prefill mode {mode!r} is disabled; using serial (B=1)",
+                      UserWarning, stacklevel=3)
+    elif mode != "serial":
+        raise ValueError("expected serial prefill (B=1)")
+    return "serial"
 
 
 def controls(pk):
@@ -100,7 +111,7 @@ def _capture(lanes, mode, shared_embed=True, fusion="none"):
 
 
 class DeepSeekBatch:
-    """Fixed batches, one TP8 process group and one ordered stream per rank.
+    """Single-request prefill followed by fixed-batch TP8 decode.
 
     A prefill fork owns a private mutable journal until the next admission.
     Model weights, packed experts and the TP8 transport stay resident.
@@ -120,9 +131,7 @@ class DeepSeekBatch:
             raise ValueError("unknown fusion plan")
         if fusion == "adaptive" and batch_mode != "tp8":
             raise ValueError("adaptive fusion requires the TP8 reference graph")
-        if batch_prefill not in ("serial", "strict", "paired"):
-            raise ValueError("unknown suffix prefill mode")
-        self.batch_prefill = batch_prefill
+        self.batch_prefill = _serial_prefill(batch_prefill)
         self.fusion = fusion
         self.lanes = [engine]
         self.starts = []
@@ -162,8 +171,10 @@ class DeepSeekBatch:
 
     @torch.inference_mode()
     def prepare(self, prompts, *, reference=None, prefill_mode=None):
-        """Prefill unmatched suffixes. The optional observer runs outside decode."""
+        """Admit one prompt at a time, preserving the requested decode order."""
         self._check()
+        if prefill_mode is not None:
+            _serial_prefill(prefill_mode)
         e = self.engine
         b = len(prompts)
         if (b, self.batch_mode) not in self.graphs:
@@ -171,20 +182,6 @@ class DeepSeekBatch:
         for ids in prompts:
             validate(ids, e.cfg.vocab_size, e.journal.cap)
         self.starts.clear()
-        if prefill_mode is None:
-            prefill_mode = getattr(self, "batch_prefill", "serial")
-        if prefill_mode not in ("serial", "strict", "paired"):
-            raise ValueError("unknown suffix prefill mode")
-        if reference is None and prefill_mode != "serial" and b > 1:
-            from .ds41_prefill import can_prefill, prefill_batch
-            lanes = self.lanes[:b]
-            if can_prefill(lanes, self.cache, prompts):
-                anchors, hits = prefill_batch(lanes, self.cache, prompts, strict=True,
-                                              paired=prefill_mode == "paired")
-                self.starts = [(BASE+len(ids), a, _ring_state(lane), [])
-                               for ids, a, lane in zip(prompts, anchors, lanes, strict=True)]
-                self.prepared_generation = self.cache.generation
-                return hits
         hits = [0] * b
         # Lane zero owns the prefill kernels. Fill it last so the final prefill
         # cannot overwrite any live lane. Snapshot odd tails before an observer.
@@ -328,6 +325,7 @@ class DeepSeekBatch:
 def create(config):
     """Run inside each initialized HCCL worker on the matching device."""
     path = config["model_dir"]
+    prefill_mode = _serial_prefill(config.get("batch_prefill", "serial"))
     e = open_engine(path, config.get("max_seq_len", CAPACITY))
     try:
         native = (hasattr(e.normal_attn.lib, "ag_run_normal_tiles") and
@@ -343,7 +341,7 @@ def create(config):
                              config.get("batch_sizes", SIZES), batch_mode,
                              shared_embed=config.get("shared_embed"),
                              fusion=config.get("fusion", default_fusion),
-                             batch_prefill=config.get("batch_prefill", "paired" if optimized else "serial"))
+                             batch_prefill=prefill_mode)
     except Exception:
         e.close()
         raise

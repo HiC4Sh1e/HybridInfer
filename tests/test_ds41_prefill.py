@@ -84,6 +84,18 @@ def make_batch(batch):
 
 
 class TestPrefill(unittest.TestCase):
+    def test_grouped_entry_is_disabled_before_any_state_change(self):
+        for b in (2, 4, 8):
+            lanes, cache, prompts = make_batch(b)
+            self.assertFalse(can_prefill(lanes, cache, prompts))
+            for mode in ({}, {"strict": False}, {"paired": True}):
+                with self.assertRaisesRegex(ValueError, "serial prefill"):
+                    prefill_batch(lanes, cache, prompts, **mode)
+            self.assertEqual(cache.generation, 1)
+            self.assertEqual(cache.engine.model.position, cache.pos)
+
+    # Exercise the retired layout in CPU fixtures only.
+    @patch("hybridinfer.ds41_prefill._MAX_PREFILL_BATCH", 8)
     def test_admission_before_mutation(self):
         lanes, cache, prompts = make_batch(2)
         self.assertTrue(can_prefill(lanes, cache, prompts))
@@ -174,6 +186,7 @@ class TestPrefill(unittest.TestCase):
             self.assertTrue(torch.equal(second.ring, x[j:j+1] + 2))
             self.assertEqual((second.next_pos, second.batch), (1030, 1))
 
+    @patch("hybridinfer.ds41_prefill._MAX_PREFILL_BATCH", 8)
     @patch.dict(sys.modules, {"engine.backbone": NS(lookup_engrams_prefill=lambda *args: [])})
     @patch("hybridinfer.ds41_prefill.dist.all_gather_into_tensor",
            lambda dst, src: dst.copy_(src.repeat(8, 1)))

@@ -1,71 +1,21 @@
 """Paired TP8 replays. Run only on a fully reserved node with pinned prompts."""
 import os
-import time
 
 import numpy as np
 import torch
 
-from .ds41 import BASE, _ring_state, capture_variants, digest, sync
+from .ds41 import BASE, _ring_state, capture_variants, digest
 from .ds41_multi_bench import flags, prompts_for, _agree
 from .ds41_guard import probe, check_reference
 from .ds41_runtime import DeepSeekBatch, _capture as capture_batch, controls, single_plan
 
 
-def _suffix(lane, start):
-    pos, anchor, state, _ = start
-    result = dict(state, anchor=anchor.reshape(-1))
-    for layer in lane.model.layers:
-        a = layer.attn
-        if a.produce:
-            for k in ("kv", "keys"):
-                result[f"{k}{a.layer}"] = getattr(a, k)[:, (pos-128)//a.r:pos//a.r].clone()
-    return result
-
-
-def _prefill(worker, bench, prompts, expected, n, strategy, modes):
-    from .ds41_prefill import can_prefill, prefill_batch
-    b = len(prompts)
-    e = worker.engine
-    lanes = worker.lanes[:b]
-    pos = BASE + n
-    sync()
-    start = time.perf_counter()
-    worker.prepare(prompts)
-    sync()
-    base = time.perf_counter() - start
-    refs = [_suffix(l, s) for l, s in zip(lanes, worker.starts)]
-    sync()
-    start = time.perf_counter()
-    if not can_prefill(lanes, worker.cache, prompts):
-        raise RuntimeError("ineligible grouped inputs")
-    mode = "grouped" if strategy == "prefill" else strategy
-    if mode == "grouped":
-        # Diagnostic only. Changing matrix shapes can change KV values.
-        anchors, hits = prefill_batch(lanes, worker.cache, prompts, strict=False)
-        worker.starts = [(pos, a, _ring_state(l), []) for l, a in zip(lanes, anchors)]
-        worker.prepared_generation = worker.cache.generation
-    else:
-        hits = worker.prepare(prompts, prefill_mode=mode)
-    sync()
-    elapsed = time.perf_counter() - start
-    diff = {}
-    for j, lane in enumerate(lanes):
-        trial = _suffix(lane, worker.starts[j])
-        # Use a single host transfer per request.
-        keys = list(trial)
-        same = torch.stack([(trial[k] == refs[j][k]).all() for k in keys]).tolist()
-        for k, ok in zip(keys, same):
-            if not ok:
-                diff[k] = diff.get(k, 0) + 1
-    bad = _agree(e, bool(diff) or hits != [n - 128] * b)
-    by_plan = {}
-    for plan in ["tp8", *modes]:
-        packets, _, _ = worker.replay(b, bench.STEPS, plan)
-        by_plan[plan] = _agree(e, flags(packets, expected, pos).sum())
-    errors = sum(by_plan.values())
-    bench.record("prefill_trial", length=n, batch=b, mode=mode, bad_ranks=bad, by_plan=by_plan,
-                 errors=errors, local_diff=diff, serial=base, grouped=elapsed, hits=hits)
-    return not (bad or errors)
+def trial_options():
+    opts = {name.strip() for name in os.environ.get("DS41_OPTIONS", "").split(",")}
+    if opts.intersection({"prefill", "strict", "paired", "grouped"}):
+        raise ValueError("grouped prefill trials disabled (B=1 only); remove prefill, "
+                         "strict, paired and grouped from DS41_OPTIONS")
+    return opts
 
 
 def _states(worker, b):
@@ -133,7 +83,7 @@ def _smoke(worker, bench, sizes, modes):
 
 
 def run(e, bench, cache, graphs, root, lengths):
-    opts = set(os.environ.get("DS41_OPTIONS", "").split(","))
+    opts = trial_options()
     sizes = sorted(set(map(int, os.getenv("DS41_BATCHES", "2,4,8").split(","))))
     plans = [p for p in ("moe", "attention", "both", "both_v13", "both_v11") if p in opts]
     shorts = [p for p in ("v6", "v7", "v12", "v13", "v14", "v15", "v16", "overlap") if p in opts]
@@ -186,11 +136,4 @@ def run(e, bench, cache, graphs, root, lengths):
                   p == ("both_v13" if n < 65536 else "both_v11")]
         for b in sizes:
             _test(worker, bench, n, expected[:, :b], ["tp8", *chosen])
-        if opts.intersection({"prefill", "strict", "paired"}):
-            for b in sizes:
-                ok = False
-                for strategy in ("paired", "prefill", "strict"):
-                    if strategy in opts and not ok:
-                        ok = _prefill(worker, bench, prompts[:b], expected[:, :b], n,
-                                      strategy, chosen)
     bench.record("trials_complete")

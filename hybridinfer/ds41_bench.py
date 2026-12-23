@@ -12,6 +12,9 @@ from .ds41 import (BASE, PrefixKV, _ring_state, capture_single,
 
 
 def launch():
+    if os.getenv("DS41_STAGE") == "trial":
+        from .ds41_trials import trial_options
+        trial_options()  # Reject obsolete experiments before launching any workers.
     root = Path(os.environ["TPOT41_ROOT"]).resolve(strict=True)
     sys.path.insert(0, str(root))
     if "LOCAL_RANK" not in os.environ:

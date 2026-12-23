@@ -41,6 +41,8 @@ def prefill(e, ids, pos):
     if not ids or pos != e.model.position or pos + len(ids) > e.stop_pos:
         raise ValueError("empty, non-contiguous or oversize prefill")
     x = torch.tensor([ids], dtype=torch.long, device=e.device)
+    if x.ndim != 2 or x.size(0) != 1:
+        raise ValueError("prefill expects one sequence (B=1)")
     return e._prefill_tokens(x, start_pos=pos)
 
 

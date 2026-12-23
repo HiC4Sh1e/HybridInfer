@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from hybridinfer.ds41 import BASE, CAPACITY, PrefixKV, validate
+from hybridinfer.ds41 import BASE, CAPACITY, PrefixKV, prefill, validate
 from hybridinfer.ds41_multi_bench import flags, prompts_for
 from hybridinfer.ds41_runtime import DeepSeekBatch, batch_plan, controls, single_plan
 
@@ -78,7 +78,12 @@ class TestPrefix(unittest.TestCase):
         create(dict(model_dir="fake"))
         self.assertEqual(capture.call_args.kwargs["variants"], ("v11", "v14"))
         self.assertEqual(worker.call_args.kwargs["fusion"], "adaptive")
-        self.assertEqual(worker.call_args.kwargs["batch_prefill"], "paired")
+        self.assertEqual(worker.call_args.kwargs["batch_prefill"], "serial")
+        for obsolete in ("strict", "paired"):
+            with self.assertWarnsRegex(UserWarning, "B=1"):
+                create(dict(model_dir="fake", batch_prefill=obsolete))
+            self.assertEqual(worker.call_args.kwargs["batch_prefill"], "serial")
+            self.assertEqual(worker.call_args.kwargs["fusion"], "adaptive")
         create(dict(model_dir="fake", optimized=False))
         self.assertEqual(capture.call_args.kwargs["variants"], ())
         self.assertEqual(worker.call_args.kwargs["fusion"], "none")
@@ -90,6 +95,53 @@ class TestPrefix(unittest.TestCase):
         self.assertEqual(worker.call_args.kwargs["batch_prefill"], "serial")
         with self.assertRaisesRegex(ValueError, "rebuild"):
             create(dict(model_dir="fake", optimized=True))
+
+    def test_serial_prefill_retains_batched_decode_and_slot_order(self):
+        for b in (1, 2, 4, 8):
+            with self.subTest(batch=b):
+                e = engine()
+                e.model.head = object()
+                e.reducer = NS(check=lambda: None)
+                e.eos_id = 127
+                w = DeepSeekBatch.__new__(DeepSeekBatch)
+                w.engine, w.cache = e, PrefixKV(e, "test")
+                w._check = lambda: None
+                w.lanes = [e] + [engine() for _ in range(b-1)]
+                for lane in w.lanes:
+                    lane.model.head, lane.reducer = e.model.head, e.reducer
+                    lane.journal.bank = torch.zeros(1)
+                    lane._seed_graph_state = lambda pos, anchor: None
+                w.starts = []
+                w.fusion, w.batch_mode = "adaptive", "tp8"
+                graph = object()
+                w.graphs = {(b, "tp8"): object(), (b, "both"): graph}
+                prefix = [9, 8, 7, 6]
+                w.pin(prefix)
+                prompts = [prefix + [10+j]*128 for j in range(b)]
+                # Exercise the old fast-path shape without a reference observer.
+                with patch.object(e, "_prefill_tokens", wraps=e._prefill_tokens) as calls:
+                    result = w.infer(dict(token_ids=prompts, max_new_tokens=1))
+                    self.assertEqual([tuple(c.args[0].shape) for c in calls.call_args_list],
+                                     [(1, 128)] * b)
+                self.assertEqual(result["cache_hits"], [4] * b)
+                self.assertEqual(result["token_ids"], [[11+j] for j in range(b)])
+                self.assertIs(w.reset(), graph if b > 1 else w.graphs[b, "tp8"])
+                for j, lane in enumerate(w.lanes):
+                    self.assertEqual(lane.model.layers[0].attn.kv[0, 513, 0], 6)
+                    self.assertEqual(lane.model.layers[0].attn.kv[0, 514, 0], 10+j)
+                for mode in ("paired", "strict"):
+                    with self.assertWarnsRegex(UserWarning, "B=1"):
+                        old = w.infer(dict(token_ids=prompts, max_new_tokens=1, prefill_mode=mode))
+                    self.assertEqual(old, result)
+                with self.assertRaisesRegex(ValueError, "serial"):
+                    w.prepare(prompts, prefill_mode="invalid")
+                self.assertEqual(len(w.starts), b)
+
+    def test_prefill_kernel_rejects_nested_ids(self):
+        e = engine()
+        with self.assertRaisesRegex(ValueError, "B=1"):
+            prefill(e, [[1], [2]], BASE)
+        self.assertEqual(e.model.position, BASE)
 
     def test_admission_and_suffix_rollback(self):
         e = engine()

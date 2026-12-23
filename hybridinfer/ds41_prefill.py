@@ -1,4 +1,4 @@
-"""Layer-major TP8 prefill of 128 new tokens after a common pinned prefix.
+"""Retired TP8 grouped prefill experiment. Runtime prefill is serial.
 
 The graph owns a distinct bank on each lane. Only the occupied prefix has
 to be installed there. The batched path never concatenates full banks.
@@ -16,6 +16,9 @@ from .ds41 import _restore_rings, validate
 from .ds41_slots import copy_prefix
 
 
+# No runtime or benchmark option can raise this limit. Keep the old tensor
+# layout covered by isolated host tests without exposing it to real requests.
+_MAX_PREFILL_BATCH = 1
 _WIDTH = 128
 _TILE = 6
 _PAD = (-_WIDTH) % _TILE
@@ -26,7 +29,9 @@ _NAMES = ("h", "attn", "post", "comb", "pre", "res", "out",
 
 
 def can_prefill(lanes, cache, prompts):
-    """Check eligibility before choosing the batched path or serial fallback."""
+    """Grouped prefill is unavailable under the current B=1 limit."""
+    if len(lanes) > _MAX_PREFILL_BATCH:
+        return False
     if len(lanes) not in (2, 4, 8) or len(prompts) != len(lanes):
         return False
     if cache.engine is not lanes[0] or cache.state is None or not cache.tokens:
@@ -197,7 +202,7 @@ def prefill_batch(lanes, cache, prompts, *, prefix_resident=False, strict=True, 
     strict=False option changes floating point results on the full checkpoint.
     """
     if not can_prefill(lanes, cache, prompts):
-        raise ValueError("expected 2, 4 or 8 pinned requests with 128-token suffixes")
+        raise ValueError("grouped prefill unavailable; use DeepSeekBatch.prepare for serial prefill")
     e, b, pos = lanes[0], len(lanes), cache.pos
     if (len({lane.journal.bank.data_ptr() for lane in lanes}) != b or
             any(lane.model.head is not e.model.head or lane.reducer is not e.reducer

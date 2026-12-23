@@ -48,7 +48,9 @@ V13 在 6K 有一次快 0.295%，另一次慢 0.055%。区间只反映一次常�
 - [目标 MoE](../hybridinfer/ds41_moe.py) 每层启动一次，将两条请求的门控与共享专家上、下投影合成 12 行。路由专家、W2 求和及 BF16 归约保留六行顺序。第一组消融在 6K、B8 下单独合并普通 Attention 降低 TPOT 0.243%，单独合并 MoE 降低 5.173%，两项合用降低 5.430%。主要收益来自 MoE，吞吐随批量增加仍受串行部分限制。
 - 曾按请求拆分索引计算并交换选中位置。自定义通信和 HCCL 版本出现异常参考输出或非有限值，最后一次在 B2 启动校验中失败。四次相关试验都排除在性能表外，并移除了对应的实现。具体错误源尚未确定。
 
-## 批量预填
+## 历史批量预填实验（当前已停用）
+
+以下数据对应 [d2e417b](https://github.com/HiC4Sh1e/HybridInfer/tree/d2e417b730e77905db4e33c63e4b97b0745e12a8)。当前所有后缀都按 B1 预填，包含完整命中公共前缀后恰好剩余 128 个 token 的场景。历史结果仍可用 `ds41_trial_report --prefill` 离线读取。新试验不再生成批量预填记录。
 
 [预填实现](../hybridinfer/ds41_prefill.py) 要求 B=2、4、8，前缀完整命中且结束位置为偶数，每请求恰好有 128 个新 token。合并嵌入、哈希、MoE 和词表处理。每条请求的末块用同一请求的数据补齐，每个目标层执行 22 次批量 MoE。mHC、Attention 和 DSpark 保留逐请求浮点计算形状。不满足条件时使用原有的逐请求预填。
 
@@ -56,7 +58,7 @@ V13 在 6K 有一次快 0.295%，另一次慢 0.055%。区间只反映一次常�
 
 首次尝试将 Attention、mHC 和草稿也扩成批量浮点形状。18 组全有状态差异，其中 16 组还出现预测或控制字段差异。因此仅保留诊断入口。见[预填消融](ds41-prefill-ablation.csv)。旧版长前缀构建任务挂载了未识别 `bulk_prefix` 的目录，旧构建耗时无法证明大分块方案的效果。本轮在运行容器内核验源码和 11 个动态库的 SHA-256，仅报告命中后 128-token 后缀的预填收益。
 
-## 如何复现
+## 如何复现解码测试
 
 1. 按[基础环境和快照构建](DS41.md)准备权重、前缀缓存、`TPOT41_ROOT`、`DS41_MODEL`、`DS41_CACHE` 和 `PYTHONPATH`。本轮复用同一检查点和前缀布局的真实快照。首次实验用固定版算子及单独的空缓存路径运行 `DS41_STAGE=single`。共享设备先预约八卡。需要分段时按各自预约拆分长度，完整矩阵校验要求一次收齐所有长度。
 2. 在专用检出目录中切换算子版本，关闭设备打点重新编译。长任务以实际占用申请时间。模型进程启动前从相同的容器挂载路径复核构建清单。
@@ -70,17 +72,16 @@ manifest="$PWD/build.sha256"
 mkdir -p results
 mkdir results/trial
 RESULTS="$PWD/results/trial" DS41_STAGE=trial DS41_BATCHES=2,4,8 DS41_PROBE=1 \
-  DS41_OPTIONS=v13,v14,v15,v16,short20,v11,both_v13,both_v11,smoke,paired \
+  DS41_OPTIONS=v13,v14,v15,v16,short20,v11,both_v13,both_v11,smoke \
   STEPS=40 REPS=6 LENGTHS=6144,16384,65536,131072,262144,524288 \
   python -m hybridinfer.ds41_bench
 ```
 
-3. 在安装 HybridRSI 与 HybridInfer 的主机上离线复核。每一对的顺序交替，固定 40 轮。短序列 B1 的 `short20` 把 6 对扩至 20 对。首轮消融使用 4 对 × 24 轮。可用 `DS41_OPTIONS=moe,attention,both,smoke,paired` 单测融合项。
+3. 在安装 HybridRSI 与 HybridInfer 的主机上离线复核。每一对的顺序交替，固定 40 轮。短序列 B1 的 `short20` 把 6 对扩至 20 对。首轮消融使用 4 对 × 24 轮。可用 `DS41_OPTIONS=moe,attention,both,smoke` 单测融合项。试验入口拒绝 `paired`、`strict`、`prefill` 和 `grouped`，以免将串行结果误报为批量预填。
 
 ```bash
 python -m hybridinfer.ds41_trial_report results/trial results/all.csv
 python -m hybridinfer.ds41_trial_report results/trial results/selected.csv --matrix --short v14
-python -m hybridinfer.ds41_trial_report results/trial results/prefill.csv --matrix --prefill
 ```
 
 计时包含设备图和双缓冲结果回传，排除加载、预热、前缀、预填、参考生成及离线校验。TPOT = B × 毫秒数 / 实际提交数，吞吐 = 1000 × B / TPOT。表中 TPOT 为各次回放的算术平均值，吞吐由该均值换算。每条请求另外保留 1024 个系统 token，命中率只计用户部分 N，命中 N−128。批内最后 96 个填充 token 分别构造，另外用混合长度短问句验证至 EOS 或 24 个 token。
@@ -89,7 +90,7 @@ python -m hybridinfer.ds41_trial_report results/trial results/prefill.csv --matr
 
 ## 调用与回退
 
-在八个已初始化的 HCCL 进程中使用[引擎接口](DS41.md#引擎接口)。`ds41_runtime.create` 发现匹配的两个批量算子后默认启用 `fusion="adaptive"` 和 `batch_prefill="paired"`。批内长度均在 6144–16384 使用 `both_v13`，均至少 65536 使用 `both_v11`，混合范围和其他长度使用 `both`。以上为固定批量图，所有 rank 使用相同的参数与调用顺序。
+在八个已初始化的 HCCL 进程中使用[引擎接口](DS41.md#引擎接口)。`ds41_runtime.create` 发现匹配的两个批量算子后默认启用 `fusion="adaptive"`。预填始终为 `serial`，旧配置或请求指定 `paired` 或 `strict` 会发出告警并转为串行。批内长度均在 6144–16384 使用 `both_v13`，均至少 65536 使用 `both_v11`，混合范围和其他长度使用 `both`。以上为固定批量解码图，所有 rank 使用相同的参数与调用顺序。
 
 B1 在 6144–16384 使用 V14，65536 及以上使用 V11，其他长度使用纯 TP8。八卡试验显式回放各张候选图，自动选图分支由主机测试覆盖。表中没有额外计入选图和首次捕获开销。
 

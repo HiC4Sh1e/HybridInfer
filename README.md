@@ -2,7 +2,9 @@
 
 面向昇腾的推理引擎实验项目，配套 [HybridRSI](https://github.com/HiC4Sh1e/HybridRSI)。可以在普通 CPU 上做算子、缓存与调度的正确性回归，再在已分配的 NPU 上测试流式解码和图重放。主要指标是每个请求的输出 token 间隔（TPOT）。
 
-完整模型请看 [DeepSeek-V4.1-Flash-1017 八卡后端](benchmarks/DS41.md)、[设备侧剖析](benchmarks/DS41-PROFILE.md)和[原生批量算子复测](benchmarks/DS41-OPTIMIZED.md)。该路径加载真实检查点和配套的 [TPOT41 昇腾算子](https://github.com/HiC4Sh1e/tpot41/tree/ace7c32d8d1e7c7d2a262bc83f5e4ce5f8297bad)，提供逐请求独立 KV、前缀复用、批量预填和固定批量解码。
+完整模型请看 [DeepSeek-V4.1-Flash-1017 八卡后端](benchmarks/DS41.md)、[设备侧剖析](benchmarks/DS41-PROFILE.md)和[原生批量算子复测](benchmarks/DS41-OPTIMIZED.md)。该路径加载真实检查点和配套的 [TPOT41 昇腾算子](https://github.com/HiC4Sh1e/tpot41/tree/ace7c32d8d1e7c7d2a262bc83f5e4ce5f8297bad)，提供逐请求独立 KV、前缀复用和固定批量解码。
+
+**Prefill 固定为 B1。** 两种后端仍可一次提交多条请求。引擎逐条预填未命中的部分，完整命中可直接复用。准备好各自的 KV 后，完整模型仍可按 B1、B2、B4、B8 解码。无需把解码批量改为 1。旧版 DS41 的 `batch_prefill` 或 `prefill_mode` 指定 `paired`、`strict` 时会告警并按 `serial` 执行。
 
 [6K–512K 的 24 组重复序列](benchmarks/ds41-optimized.csv)在本次八卡回放中全部匹配独立 TP8。B1 图解码 TPOT 比同场纯 TP8 降低 0.128%–5.020%，B8 吞吐比同批量分块图增加 5.90%–10.26%。6K 和 16K 的差距很小，短序列候选 V14 只在一次加载内做了 20 对交替回放。下文的轻量模型数据只适用于 CPU 回归和小模型实验。
 
@@ -38,7 +40,7 @@ finally:
 ```
 
 - 每个引擎由一个调度器串行操作。每次 `tick()` 将已准入请求组成一个批次，生成一个 token，遇到 EOS、取消或达到预算就回收空位。下一次会吸收新请求。
-- `prime` 真正计算前缀并保存窗口 KV 和首个候选 token。后续按完整 token 字节匹配最长前缀，共享只读页并在首次分叉写入时分配新页。未命中部分按长度分组做分块预填。前缀键仍占用主机内存。
+- `prime` 真正计算前缀并保存窗口 KV 和首个候选 token。后续按完整 token 字节匹配最长前缀，共享只读页并在首次分叉写入时分配新页。即使后缀等长，也逐请求分块预填。前缀键仍占用主机内存。
 - `Engine.export_state()` 保存活跃序列、共享页、前缀与模型指纹。使用连续批处理时调用 `queue.export_state()`，一并保留队列、剩余输出预算和 EOS。用新实例的 `import_state` 在解码边界恢复。快照包含输入与 KV，只能在受信任的本地进程之间传递。不要上传快照或真实用户数据。
 
 ## 昇腾对照
