@@ -205,6 +205,16 @@ class Replay(TestCase):
         head = TensorGraphs(lambda x: (x,), 2)
         chain = TensorGraphs(lambda x, anchor: (anchor,), 1)
         with patch.object(torch, "npu", npu, create=True):
+            calls = []
+            def run(inputs):
+                calls.append(inputs.value)
+                return ()
+            context = TensorGraphs(run, 1, warm_on_caller=True)
+            context(Tensor(6, 2))
+            context(Tensor(6, 3))
+            # One eager caller invocation, three warmups, one capture,
+            # no Python calls during either replay.
+            self.assertEqual((calls, context.captures, context.replays), ([2]*5, 1, 2))
             first, = head(Tensor(1, 1))
             for i in range(3):
                 head(Tensor(6, i))

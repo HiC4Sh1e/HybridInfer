@@ -2,6 +2,8 @@
 
 **可行，推荐接入点为每个 TP rank 的 DS41 模型前向。** HybridInfer 决定哪些 token 在本轮参与计算，持有 KV 页号和请求进度。vLLM-Ascend 负责把张量变成模型所需的格式并运行网络。当前 `ds41 / vllm_ascend_model` 是单请求实验后端。已验证八卡加载目标和草稿模型，精度、时间及限制见[分阶段验证](../benchmarks/DS41-DIRECT.md)。
 
+**当前建议**　[六档对照和变体探针](../benchmarks/DS41-REPLAY.md)显示，开启整轮图和草稿提交图后，512K 的重复序列快于既有纯 TP8。另一个非重复提示上，普通 DSpark 与图重放都不同于逐 token 贪心。精确复现逐 token 输出时保留默认请求参数 `dspark=False`。不得把重复序列的性能推广到一般提示或多槽服务。
+
 ## 为什么用模型前向
 
 | 接入位置 | 上游承担的工作 | 判断 |
@@ -105,15 +107,31 @@ python benchmarks/ds41_compare_report.py stock.jsonl tuned.jsonl direct.jsonl
 
 ## 直调主干图的开关和约束
 
-主干图只用于 **DS41、TP8、B1、设备端 Engram、T=5/6**。三个开关在构造时指定，默认都关闭。每次请求仍需要 `dspark=True` 才会进入投机循环。
+主干图只用于 **DS41、TP8、B1、设备端 Engram、T=5/6**。四个开关在构造时指定，默认都关闭。每次请求仍需要 `dspark=True` 才会进入投机循环。
 
 | 选项 | 运行范围 |
 |---|---|
 | `graphs=True` | 预填输出头、普通前向的目标输出头和草稿采样。可与下列任一选项组合。 |
 | `step_graphs=True` | 草稿、目标各自捕获主干和输出。候选回到 Python 一次，便于单独验证两个阶段。 |
 | `round_graph=True` | 一次图提交执行 T=5 草稿、Markov 采样、T=6 验证和目标选词。候选和目标预测合并为 11 个整数回读。 |
+| `context_graph=True` | 仅在已启用整轮图且本轮已提交完整六行时，重放草稿上下文写入。其余行数按实际提交量处理。 |
 
-后两个选项互斥，且创建时需要同时加载 DSpark。前向起点在 512 以前时走原路径，避免复用 L20 的短上下文分支。图模式不改变预填、EOS、上限截断和受控回退。图捕获或设备运行失败应销毁该 worker 并从新配置重启，不在已部分写入的 KV 上重试。关闭主干图即可回到输出头模式。
+`step_graphs` 与 `round_graph` 互斥，且创建时需要同时加载 DSpark。前向起点在 512 以前时走原路径，避免复用 L20 的短上下文分支。图模式不改变预填、EOS、上限截断和受控回退。图捕获或设备运行失败应销毁该 worker 并从新配置重启，不在已部分写入的 KV 上重试。关闭主干图即可回到输出头模式。请从 NPU 默认流调用，图的首次预热会在该流执行一次，确保 UbMem 和 Engram 使用与图捕获相同的分支。
+
+```python
+from hybridinfer import create
+
+# cfg 是本 TP rank 已初始化且尚未绑定模型的 vLLM 配置。
+worker = create(dict(model="ds41", backend="vllm_ascend_model", vllm_config=cfg,
+                     kv_bytes=4 << 30, dspark=True, graphs=True,
+                     round_graph=True, context_graph=True))
+try:
+    key = worker.pin(prefix)
+    out = worker.infer(dict(prefix_ids=[key], suffix_ids=suffix, max_new_tokens=64,
+                            ignore_eos=True, dspark=True))
+finally:
+    worker.close()
+```
 
 [整轮图](../hybridinfer/backends/vllm_ascend/steps.py)的输入是当前位置、锚点和 Engram 历史。额外五个位置用于受控回退探针，普通请求固定填 -1。每轮从设备上的位置计算真实长度，CPU 上限仅用于布局。按当前块表索引物理槽，即使第一次捕获时物理页连续也不固化首块地址。草稿 T=5 只读取前五行，目标 T=6 覆盖整段。图输出带回三层辅助状态，HybridInfer 在图外决定接受数，仅对实际交付的行写入草稿上下文。末尾只交付三枚时也只提交三行。
 
@@ -136,4 +154,6 @@ PYTHONPATH="../HybridRSI:$PYTHONPATH" python -m benchmarks.ds41_step_screen \
     rounds.jsonl --lengths 6144 16384
 ```
 
-替换为 `--pair-steps` 可单独对照两张主干图。去掉两处 `--lengths` 使用六档矩阵。只在已审核的本地检查点确实需要时添加 `--trust-remote-code`。可另加 `--trace-rounds` 采集计时外的两次请求，或加 `--check-alternate` 检查 6K 两个不同后缀。额外数据写在同目录的 `.stages.jsonl`、`.probes.jsonl`，不混入正式请求。
+替换为 `--pair-steps` 可单独对照两张主干图。`--pair-context` 对照整轮图与增加提交图的组合。去掉两处 `--lengths` 使用六档矩阵。只在已审核的本地检查点确实需要时添加 `--trust-remote-code`。可另加 `--trace-rounds` 采集计时外的两次请求，或加 `--check-alternate` 检查 6K 两个不同后缀。额外数据写在同目录的 `.stages.jsonl`、`.probes.jsonl`，不混入正式请求。
+
+诊断单独开启 `--check-alternate --isolate-target`。它会在目标第 0 行出现分叉时复建相同历史，比较普通与专用 T=6，记录路由、专家与归约的最大差值。额外的逐行 MoE 参考只作用于本次检查。使用 `--trace-rounds` 和 `--check-alternate` 保存两种附加记录后，向汇总脚本传入 `--diagnostics`，可同时查看 `repeat_screen_passed` 和 `greedy_parity`。

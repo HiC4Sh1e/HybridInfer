@@ -97,6 +97,12 @@ def native_request(worker, request):
     return result
 
 
+def select_graphs(worker, mode):
+    worker.target.set_step_graphs(mode == "dspark_step_graph",
+                                  joint=mode in ("dspark_round_graph", "dspark_context_graph"),
+                                  context=mode == "dspark_context_graph")
+
+
 def check_rollback(worker, request, greedy):
     """Inject known rejection locations after real draft forwards, outside all timed runs."""
     sequence = list(range(6))*3
@@ -149,7 +155,7 @@ def run(args, setup):
                 f.write(line+"\n")
 
     direct = args.backend == "direct"
-    paired = args.pair_steps or args.pair_rounds
+    paired = args.pair_steps or args.pair_rounds or args.pair_context
     barrier()
     start = clock()
     worker = create(dict(model="ds41", **setup))
@@ -178,13 +184,15 @@ def run(args, setup):
                 if not worker.target.graphs:
                     worker.target.set_graphs(True)
                 modes = ["dspark_graph", "dspark_round_graph" if args.pair_rounds else "dspark_step_graph"]
+                if args.pair_context:
+                    modes = ["dspark_round_graph", "dspark_context_graph"]
                 schedule = [(mode, rep) for rep in range(args.repeats+1)
                             for mode in (modes[::-1] if rep and rep % 2 == 0 else modes)]
             else:
                 schedule = [(mode, rep) for mode in modes for rep in range(args.repeats+1)]
             for mode, rep in schedule:
                 if paired:
-                    worker.target.set_step_graphs(mode == "dspark_step_graph", joint=mode == "dspark_round_graph")
+                    select_graphs(worker, mode)
                 elif direct and rep == 0:
                     worker.target.set_graphs(mode.endswith("_graph"))
                 request = dict(prefix_ids=handles, suffix_ids=ids[-128:], max_new_tokens=64)
@@ -212,7 +220,7 @@ def run(args, setup):
             if args.check_rollback:
                 barrier()
                 if paired:
-                    worker.target.set_step_graphs(args.pair_steps, joint=args.pair_rounds)
+                    select_graphs(worker, modes[-1])
                     greedy = worker.infer(dict(request, dspark=False))["token_ids"]
                     if digest(greedy) != expected:
                         raise RuntimeError("greedy rollback reference does not match TP8")
@@ -222,7 +230,7 @@ def run(args, setup):
             if args.trace_rounds:
                 from ds41_round_trace import sample
                 for mode in modes:
-                    worker.target.set_step_graphs(mode == "dspark_step_graph", joint=mode == "dspark_round_graph")
+                    select_graphs(worker, mode)
                     barrier()
                     trace = sample(worker, request, expected)
                     if dist.get_rank() == 0:
@@ -231,12 +239,14 @@ def run(args, setup):
             if args.check_alternate and length == 6144:
                 from ds41_round_trace import alternate_prompts
                 barrier()
-                for probe in alternate_prompts(worker, request, args.model_dir, joint=args.pair_rounds):
+                for probe in alternate_prompts(worker, request, args.model_dir, joint=not args.pair_steps,
+                                               context=args.pair_context, isolate=args.isolate_target):
                     if dist.get_rank() == 0:
                         with args.output.with_suffix(".probes.jsonl").open("a", encoding="utf8") as f:
                             f.write(json.dumps(probe)+"\n")
                     if not probe["control_equal"] or not probe["rounds_equal"]:
                         raise RuntimeError("alternate prompt diverged from the DSpark control")
+                worker.target.set_step_graphs(False)
         emit("completed")
     finally:
         worker.close()
@@ -256,10 +266,14 @@ def main():
     p.add_argument("--dspark", action="store_true")
     p.add_argument("--graphs", action="store_true")
     pair = p.add_mutually_exclusive_group()
+    pair.add_argument("--pair-context", action="store_true",
+                      help="compare round replay with and without six-row committed context replay")
     pair.add_argument("--pair-rounds", action="store_true",
                       help="alternate DSpark head-only and single-round graphs in one resident worker")
     pair.add_argument("--pair-steps", action="store_true",
                    help="alternate DSpark head-only and full decode-step graphs in one resident worker")
+    p.add_argument("--isolate-target", action="store_true",
+                   help="on a row-zero disagreement probe T6 again after a T1-only history")
     p.add_argument("--check-alternate", action="store_true",
                    help="also check two matched variants of the 6K prompt outside timing")
     p.add_argument("--trace-rounds", action="store_true",
@@ -272,11 +286,15 @@ def main():
         p.error("positive repeats required, native runs also need trusted --cache snapshots")
     if args.check_rollback and (args.backend != "direct" or not args.dspark):
         p.error("--check-rollback requires direct --dspark")
-    if (args.pair_steps or args.pair_rounds) and (args.backend != "direct" or not args.dspark or not args.graphs or args.repeats < 3):
+    paired = args.pair_steps or args.pair_rounds or args.pair_context
+    if paired and (args.backend != "direct" or not args.dspark or not args.graphs or args.repeats < 3):
         p.error("paired replay requires direct --dspark --graphs and at least three pairs")
-    if args.check_alternate and (6144 not in args.lengths or not (args.pair_steps or args.pair_rounds)):
-        p.error("--check-alternate requires a paired run at 6144")
-    if args.trace_rounds and not (args.pair_steps or args.pair_rounds):
+    if args.isolate_target and not args.check_alternate:
+        p.error("--isolate-target requires --check-alternate")
+    if args.check_alternate and (6144 not in args.lengths or args.backend != "direct"
+                                 or not args.dspark or not args.graphs):
+        p.error("--check-alternate requires direct --dspark --graphs with length 6144")
+    if args.trace_rounds and not paired:
         p.error("--trace-rounds needs a paired comparison")
     with ranks(args) as setup:
         run(args, setup)

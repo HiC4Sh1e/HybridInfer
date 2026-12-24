@@ -92,7 +92,7 @@ def _allocate(cfg, device, kv_bytes, draft=None):
 class RankTarget:
     backend = "vllm_ascend_model"
 
-    def __init__(self, model, cfg, cache, groups, pages, draft=None, graphs=False, step_graphs=False, round_graph=False):
+    def __init__(self, model, cfg, cache, groups, pages, draft=None, graphs=False, step_graphs=False, round_graph=False, context_graph=False):
         self.model, self.cfg, self.cache, self.groups, self.pages = model, cfg, cache, groups, pages
         self.lookback_depth = model.token_lookback_depth
         self.draft = draft
@@ -102,9 +102,11 @@ class RankTarget:
         self.round_forward = None
         if graphs:
             self.set_graphs(True)
-        self.set_step_graphs(step_graphs, joint=round_graph)
+        self.set_step_graphs(step_graphs, joint=round_graph, context=context_graph)
 
-    def set_step_graphs(self, enabled, *, joint=False):
+    def set_step_graphs(self, enabled, *, joint=False, context=False):
+        if context and not joint:
+            raise ValueError("context_graph requires round_graph")
         if enabled and joint:
             raise ValueError("choose either step_graphs or round_graph")
         if (enabled or joint) and not self.draft:
@@ -114,6 +116,7 @@ class RankTarget:
             self.steps = StepGraphs(self)
         self.steps_enabled = enabled
         self.round_forward = self.steps.round if joint else None
+        self.context_graph = self.steps.graphs["context"] if context else None
 
     def set_graphs(self, enabled):
         from ..ascend_graph import TensorGraphs
@@ -145,7 +148,7 @@ class RankTarget:
     def commit_context(self, count):
         from vllm.config import set_current_vllm_config
         with set_current_vllm_config(self.cfg):
-            self.draft.commit(count)
+            self.draft.commit(count, full_graph=self.context_graph)
 
     def forward(self, phase, ids, positions, history, start, slots, logits):
         # Short contexts can select a different L20 candidate path. Do not
@@ -246,6 +249,7 @@ class RankTarget:
         self.graphs.clear()
         if self.steps is not None:
             self.round_forward = None
+            self.context_graph = None
             self.steps.graphs.clear()
             self.steps = None
         self.draft = None
@@ -256,7 +260,7 @@ class RankTarget:
         self.model = self.cfg = self.cache = self.groups = self.pages = None
 
 
-def load_target(cfg, kv_bytes, *, dspark=False, graphs=False, step_graphs=False, round_graph=False):
+def load_target(cfg, kv_bytes, *, dspark=False, graphs=False, step_graphs=False, round_graph=False, context_graph=False):
     import torch.distributed as dist
     if not dist.is_initialized() or dist.get_backend() != "hccl" or dist.get_world_size() != 8:
         raise RuntimeError("initialize eight HCCL ranks and Ascend TP groups before loading the model")
@@ -299,15 +303,18 @@ def load_target(cfg, kv_bytes, *, dspark=False, graphs=False, step_graphs=False,
             if isinstance(module, DeepseekV41Compressor) and module.ratio == 2:
                 module.prepare_ring_compressor(cfg.scheduler_config.max_num_batched_tokens, device)
     eos = model.hf_text_config.eos_token_id
-    return (RankTarget(network, cfg, cache, groups, pages, draft, graphs, step_graphs, round_graph), cfg.scheduler_config.max_num_batched_tokens,
+    return (RankTarget(network, cfg, cache, groups, pages, draft, graphs, step_graphs, round_graph, context_graph),
+            cfg.scheduler_config.max_num_batched_tokens,
             [eos] if isinstance(eos, int) else (eos or ()))
 
 
 def create(config):
     """Attach to a caller-initialized TP8 rank. No engine or process group is created here."""
-    settings = {k: config.pop(k, False) for k in ("dspark", "graphs", "step_graphs", "round_graph")}
+    settings = {k: config.pop(k, False) for k in ("dspark", "graphs", "step_graphs", "round_graph", "context_graph")}
     if not all(type(value) is bool for value in settings.values()):
-        raise ValueError("dspark, graphs, step_graphs and round_graph must be booleans")
+        raise ValueError("DSpark and graph options must be booleans")
+    if settings["context_graph"] and not settings["round_graph"]:
+        raise ValueError("context_graph requires round_graph")
     if settings["step_graphs"] and settings["round_graph"]:
         raise ValueError("choose either step_graphs or round_graph")
     if (settings["step_graphs"] or settings["round_graph"]) and not settings["dspark"]:

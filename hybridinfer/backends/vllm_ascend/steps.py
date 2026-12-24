@@ -31,8 +31,15 @@ class StepGraphs:
                         for n in (5, 6)}
         self.offsets = torch.arange(6, dtype=torch.int64, device=rank.pages.device)
         self.noise = torch.full((4,), rank.draft.noise, dtype=torch.int32, device=rank.pages.device)
-        self.graphs = {phase: TensorGraphs(op, 1)
-                       for phase, op in (("draft_step", self._draft), ("verify_step", self._verify), ("round", self._round))}
+        self.graphs = {phase: TensorGraphs(op, 1, warm_on_caller=True)
+                       for phase, op in (("draft_step", self._draft), ("verify_step", self._verify),
+                                        ("round", self._round), ("context", self._context))}
+
+    def _context(self, positions, slots, *aux):
+        # Repeated writes during capture touch only six already-committed
+        # private rows. Keep the same alignment as the eager row descriptors.
+        aligned = torch.nn.functional.pad(slots, (0, 10))[:, :6]
+        return self.rank.draft.store(positions, aligned, *aux)
 
     def _run(self, phase, ids, positions, slots, history=None):
         # TensorGraphs makes its own compact inputs. Restore a 16-wide row

@@ -17,10 +17,11 @@ class _Capture:
 class TensorGraphs:
     """One entry per batch/layout and execution stream. Use from one scheduler."""
 
-    def __init__(self, operation: Callable, max_graphs: int = 16):
+    def __init__(self, operation: Callable, max_graphs: int = 16, *, warm_on_caller: bool = False):
         if max_graphs < 1:
             raise ValueError("max_graphs must be positive")
         self.operation = operation
+        self.warm_on_caller = warm_on_caller
         self.max_graphs = max_graphs
         self.entries = {}
         self.captures = self.replays = self.eager_calls = 0
@@ -42,6 +43,10 @@ class TensorGraphs:
                 self.eager_calls += 1
                 return run(*args)
             inputs = tuple(x.contiguous().clone() for x in args)
+            if self.warm_on_caller:
+                # Some TP collectives have a default-stream eager path which
+                # is also selected during capture, but not on a warmup stream.
+                run(*inputs)
             capture_stream = npu.Stream(device=ids.device)
             capture_stream.wait_stream(current)
             with npu.stream(capture_stream):

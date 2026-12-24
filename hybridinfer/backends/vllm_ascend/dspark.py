@@ -57,17 +57,24 @@ class Draft:
             raise RuntimeError("missing DSpark target auxiliary hidden states")
         self.pending = output[1], positions, slots
 
-    def commit(self, count):
+    def commit(self, count, *, full_graph=None):
         aux, positions, slots = self.pending
         self.pending = None
         if not 1 <= count <= positions.numel():
             raise ValueError("invalid number of committed target rows")
-        joined = torch.cat([h[:count] for h in aux], dim=-1)
+        if full_graph is not None and count == positions.numel() == 6:
+            full_graph(positions, slots, *aux)
+            return
+        self.store(positions[:count], slots[:, :count], *(h[:count] for h in aux))
+
+    def store(self, positions, slots, *aux):
+        joined = torch.cat(aux, dim=-1)
         states = self.model.combine_hidden_states(joined)
         # Overwrite only rows whose tokens have been verified. Stale candidate
         # slots beyond the new sequence length are invisible to the next step.
         self.model.precompute_and_store_context_kv(
-            states, positions[:count], [slots[row, :count].int() for row in self.rows])
+            states, positions, [slots[row].int() for row in self.rows])
+        return ()
 
     def chain(self, hidden, anchor, pick):
         base = self.model.compute_draft_logits(hidden)

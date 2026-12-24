@@ -21,6 +21,26 @@ class Steps(TestCase):
         with self.assertRaisesRegex(ValueError, "booleans"):
             create({"step_graphs": 1})
 
+    def test_context_replay_only_after_six_committed_rows(self):
+        from hybridinfer.backends.vllm_ascend.dspark import Draft
+        with self.assertRaisesRegex(ValueError, "requires round_graph"):
+            create({"context_graph": True})
+        d = Draft(Mock(), 123, set(), [])
+        d.rows = [0, 1, 2]
+        aux = [torch.arange(6).view(6, 1)]*3
+        positions, slots = torch.arange(6), torch.arange(18).view(3, 6)
+        graph = Mock()
+        for committed in range(1, 7):
+            d.stage((None, aux), positions, slots)
+            d.commit(committed, full_graph=graph)
+            self.assertIsNone(d.pending)
+            if committed < 6:
+                graph.assert_not_called()
+                _, pos, mapped = d.model.precompute_and_store_context_kv.call_args.args
+                self.assertEqual(pos.numel(), committed)
+                self.assertEqual(mapped[0].tolist(), list(range(committed)))
+        graph.assert_called_once_with(positions, slots, *aux)
+
     def test_train_of_calls_uses_current_positions_and_slot_rows(self):
         target = RankTarget(NS(token_lookback_depth=3), None, None, None,
                             NS(device="cpu", capacity=2048), Mock(noise=117))
@@ -125,6 +145,45 @@ class PairEvidence(TestCase):
                     sample["graph"][key] = dict(captures=1, replays=count, eager=0)
                 self.rows.append(sample)
         self.rows.extend([reject, rows[-1]])
+
+    def test_archived_probe_separates_optimization_parity_from_greedy_parity(self):
+        from benchmarks.ds41_step_screen import diagnostics, read
+        from benchmarks.ds41_compare_report import summarize
+        path = Path(__file__).resolve().parents[1]/"benchmarks/ds41-round.jsonl.gz"
+        ref = {r["length"]: (None, r["output_digest"]) for r in read(path) if r["event"] == "request"}
+        evidence = diagnostics(path, summarize([path], 5), ref)
+        self.assertEqual(len(evidence["timings"]), 12)
+        self.assertFalse(evidence["all_greedy_equal"])
+        self.assertTrue(all(p["control_equal"] for p in evidence["probes"]))
+
+    def test_context_evidence_requires_replay_only_for_full_commits(self):
+        from benchmarks.ds41_step_screen import read
+        path = Path(__file__).resolve().parents[1]/"benchmarks/ds41-context.jsonl.gz"
+        rows = read(path)
+        lengths = [r["length"] for r in rows if r["event"] == "prefix"]
+        prompts = {r["length"]: r["full_input"] for r in rows if r["event"] == "prefix"}
+        ref = {r["length"]: (prompts[r["length"]], r["output_digest"])
+               for r in rows if r["event"] == "request"}
+        self.assertEqual(len(validated_pairs(rows, lengths, 5, ref)), 5)
+        first = next(r for r in rows if r.get("mode") == "dspark_context_graph" and r["rep"] == 1)
+        first["graph"]["context"]["replays"] += 1
+        with self.assertRaisesRegex(ValueError, "intended arm"):
+            validated_pairs(rows, lengths, 5, ref)
+
+    def test_ordinary_reconstruction_is_diagnostic_only(self):
+        from benchmarks.ds41_step_screen import read
+        path = Path(__file__).resolve().parents[1]/"benchmarks/ds41-moe-probe.probes.jsonl.gz"
+        first, second = read(path)
+        self.assertFalse(first["greedy_equal"])
+        self.assertTrue(second["greedy_equal"])
+        data = first["diagnostic"]["fresh"]
+        other = data["ordinary_other"]["worst_rank_max_abs"]
+        self.assertEqual(other["1.selection.0"], 0)
+        self.assertEqual(other["1.selection.1"], 0)
+        self.assertEqual(other["1.mlp.in"], 0)
+        self.assertGreater(other["1.routed"], 0)
+        self.assertIsNone(data["row_moe_other"]["first_change"])
+        self.assertEqual(len(data["row_moe_other"]["checkpoints"]), 40)
 
     def test_validates_order_rollback_replays_and_itl(self):
         pairs = validated_pairs(self.rows, [6144], 3, self.reference)
