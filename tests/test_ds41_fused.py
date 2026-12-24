@@ -35,6 +35,26 @@ class FusedTest(unittest.TestCase):
         self.assertFalse(hasattr(lanes[0].normal_attn, "fn_hc_comm"))
 
 
+    def test_overlap_rejects_shared_writes(self):
+        lanes = _lanes(2)
+        lanes[0].normal_attn.lib.ag_run_normal_overlap = _Calls()
+        args = (1024, 512, 32, 6, 1, 1e-6, 1, 1e-6, 1e-6, 20, 9, 0, 123, 200)
+        for alias in (10, 14, 15, 25, 27, 28, 29, 30, None):
+            op = NormalBatch(lanes, overlap=True)
+            a = list(range(31))
+            b = list(range(100,131))
+            b[:10] = a[:10]
+            a[26] = b[26] = None
+            op.bind(a, 500, *args)
+            if alias:
+                b[alias] = a[alias]
+                with self.assertRaisesRegex(ValueError, "private attention"):
+                    op.bind(b, 501, *args)
+            else:
+                self.assertEqual(op.bind(b, 501, *args), 0)
+                self.assertEqual(len(op.fn.calls), 1)
+        self.assertFalse(lanes[0].normal_attn.lib.ag_run_normal_tiles.calls)
+
     def test_rejects_aliasing_and_bad_layout(self):
         grouped = NormalBatch(_lanes(2))
         row = list(range(31))

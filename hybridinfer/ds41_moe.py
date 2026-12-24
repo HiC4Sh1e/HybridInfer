@@ -41,19 +41,25 @@ class NativeTiles:
     replay. Returned rows share persistent storage reused at the next layer.
     """
 
-    def __init__(self, runner, batch):
+    def __init__(self, runner, batch, *, variant=0):
         if batch not in (2, 4, 8):
             raise ValueError("native MoE expects batch 2, 4 or 8")
         if tuple(runner.spec_keys) != _FIELDS or not runner.layers:
             raise ValueError("incompatible TPOT41 target MoE ABI")
+        if type(variant) is not int or variant not in (0, 1):
+            raise ValueError("invalid paired MoE variant")
+        self.args = (variant,) if variant else ()
         try:
-            self.fn = runner.lib.project_ffn_tp8_batch_bf16
+            self.fn = (runner.lib.project_ffn_tp8_dual if variant
+                       else runner.lib.project_ffn_tp8_batch_bf16)
         except AttributeError as exc:
-            raise RuntimeError("rebuild TPOT41 libmoe.so with project_ffn_tp8_batch_bf16") from exc
+            raise RuntimeError("rebuild TPOT41 libmoe.so for the selected paired MoE kernel") from exc
         self.fn.argtypes = [
             ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint, ctypes.c_uint,
             ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_void_p,
         ]
+        if variant:
+            self.fn.argtypes += [ctypes.c_uint]
         self.fn.restype = ctypes.c_int
         self.runner = runner
         self.batch = batch
@@ -100,7 +106,7 @@ class NativeTiles:
                         or not value.is_contiguous() or value.data_ptr() % 32):
                     raise ValueError(f"invalid native MoE input {_FIELDS[24 + slot]}")
                 table[start + slot] = value.data_ptr()
-        rc = self.fn(table, self.batch, self.runner.rank, *scalars, self.stream)
+        rc = self.fn(table, self.batch, self.runner.rank, *scalars, self.stream, *self.args)
         if rc:
             raise RuntimeError(f"native MoE failed at layer {index}, batch {self.batch} (rc={rc})")
         return self.rows

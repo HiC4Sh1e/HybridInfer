@@ -11,7 +11,7 @@ import torch
 from .ds41 import (BASE, CAPACITY, SERVICE_CAPACITY, PREFILL_CHUNK, ROUNDS, SIZES, PrefixKV, capture_single,
                    check_prefill_chunk, digest, model_identity,
                    open_engine, set_plan, sync, validate, _ring_state, _restore_rings)
-from .ds41_batch import prepare_batch, batch_step
+from .ds41_batch import KERNELS, prepare_batch, batch_step
 from .ds41_slots import fork_lane, copy_prefix
 
 
@@ -68,8 +68,23 @@ def batch_plan(lengths, fusion):
     return "both"
 
 
-def index_modes(lengths):
-    return tuple("v13" if 6144 <= n <= 16384 else "v11" if n >= 65536 else "tp8"
+def _batch_kernel(engine, fusion, name):
+    """Bind a kernel at capture. No dispatch or library probes on the decode path."""
+    if name == "stock":
+        return "both"
+    if fusion != "adaptive" or not isinstance(name, str) or name not in KERNELS:
+        raise ValueError("invalid batch_kernel or non-adaptive fusion")
+    variant, overlap = KERNELS[name]
+    if variant and not hasattr(engine.target_moe.lib, "project_ffn_tp8_dual"):
+        raise ValueError("batch_kernel requires a paired MoE build")
+    if overlap and not hasattr(engine.normal_attn.lib, "ag_run_normal_overlap"):
+        raise ValueError("batch_kernel requires an overlapping attention build")
+    return name
+
+
+def index_modes(lengths, variant="v11", minimum=65536):
+    return tuple(variant if minimum <= n <= 524288
+                 else "v13" if 6144 <= n <= 16384 else "v11" if n >= 65536 else "tp8"
                  for n in lengths)
 
 
@@ -138,7 +153,8 @@ class DeepSeekBatch:
 
     @torch.inference_mode()
     def __init__(self, engine, cache, singles, sizes=SIZES, batch_mode="tp8", on_capture=None,
-                 *, shared_embed=None, comparison=False, fusion="none", batch_prefill="serial"):
+                 *, shared_embed=None, comparison=False, fusion="none", batch_prefill="serial",
+                 batch_kernel="stock", batch_long_index="v11", batch_index_min_tokens=65536):
         if (not sizes or any(type(b) is not int or b not in SIZES for b in sizes)
                 or cache.engine is not engine or cache.state is not None):
             raise ValueError("capture before pinning KV, with sizes in 1,2,4,8")
@@ -152,6 +168,14 @@ class DeepSeekBatch:
             raise ValueError("adaptive fusion requires the TP8 reference graph")
         self.batch_prefill = _serial_prefill(batch_prefill)
         self.fusion = fusion
+        self.batch_kernel = _batch_kernel(engine, fusion, batch_kernel)
+        if (type(batch_index_min_tokens) is not int or
+                batch_index_min_tokens not in (65536,131072,262144,524288) or
+                batch_long_index not in ("v11","v17","v18","v19") or
+                (batch_long_index != "v11" and fusion != "adaptive")):
+            raise ValueError("invalid long index configuration")
+        self.batch_long_index = batch_long_index
+        self.batch_index_min_tokens = batch_index_min_tokens
         self.lanes = [engine]
         self._clear_prefixes()
         self.starts = []
@@ -162,9 +186,12 @@ class DeepSeekBatch:
             use_shared = b >= 4 if shared_embed is None else shared_embed
             self.graphs[b, batch_mode] = _capture(self.lanes, batch_mode, use_shared)
             if fusion == "adaptive":
-                for index in ("tp8", "v13", "v11"):
+                indices = ("tp8", "v13", "v11")
+                if batch_long_index != "v11":
+                    indices += (batch_long_index,)
+                for index in indices:
                     name = "both" if index == "tp8" else f"both_{index}"
-                    self.graphs[b, name] = _capture(self.lanes, index, use_shared, "both")
+                    self.graphs[b, name] = _capture(self.lanes, index, use_shared, self.batch_kernel)
             elif fusion != "none":
                 self.graphs[b, fusion] = _capture(self.lanes, batch_mode, use_shared, fusion)
             if comparison:
@@ -297,15 +324,22 @@ class DeepSeekBatch:
         return self.resident
 
     @torch.inference_mode()
-    def capture_index_plan(self, modes):
+    def capture_index_plan(self, modes, *, fusion=None):
         """Capture one caller-selected index variant per lane before installing KV."""
         self._check()
         b = len(modes)
         if (b not in (2,4,8) or (b,self.batch_mode) not in self.graphs
                 or self.starts or self.cache.state is not None or self.resident
-                or any(m not in ("tp8", "v11", "v13") for m in modes)):
+                or any(m not in ("tp8", "v11", "v13", "v17", "v18", "v19") for m in modes)):
             raise ValueError("invalid per-lane capture plan or nonempty KV")
+        default = getattr(self, "batch_kernel", "both")
+        if fusion is None:
+            fusion = default
+        if fusion not in KERNELS:
+            raise ValueError("unknown fused kernel")
         key = "lanes_" + "_".join(modes)
+        if fusion != default:
+            key = fusion + "_" + key
         if (b,key) not in self.graphs:
             self.engine._restore_base_1024()
             for lane in self.lanes[1:b]:
@@ -313,7 +347,7 @@ class DeepSeekBatch:
                 if slot is not None and slot.limit < BASE:
                     copy_prefix(self.engine, lane, BASE)
             try:
-                self.graphs[b,key] = _capture(self.lanes[:b], modes, b >= 4, "both")
+                self.graphs[b,key] = _capture(self.lanes[:b], modes, b >= 4, fusion)
             finally:
                 for lane in self.lanes:
                     set_plan(lane, "tp8")
@@ -476,14 +510,17 @@ class DeepSeekBatch:
             if b > 1:
                 lengths = [s[0] - BASE for s in self.starts[:b]]
                 mode = self.batch_mode if self.fusion == "none" else batch_plan(lengths, self.fusion)
-                if self.fusion == "adaptive" and mode == "both":
-                    key = "lanes_" + "_".join(index_modes(lengths))
-                    if (b, key) in self.graphs:
+                if self.fusion == "adaptive" and mode in ("both","both_v11"):
+                    variant = getattr(self, "batch_long_index", "v11")
+                    modes = index_modes(lengths, variant, getattr(self, "batch_index_min_tokens", 65536))
+                    key = "lanes_" + "_".join(modes)
+                    if mode == "both_v11" and len(set(modes)) == 1:
+                        mode = "both_" + modes[0]
+                    elif (b, key) in self.graphs:
                         mode = key
                     elif ((b, "both_v11") in self.graphs and 65536 <= max(lengths) <= 524288
                           and all(6144 <= n <= 16384 or n >= 65536 for n in lengths)):
-                        # The mixed 6K-16K / 64K-512K control reused this graph
-                        # without additional captures. Keep other mixes on TP8.
+                        # An unregistered mix reuses the original V11 graph.
                         mode = "both_v11"
             else:
                 mode = single_plan(self.starts[0][0] - BASE,
@@ -698,9 +735,13 @@ def create(config):
             raise ValueError("mixed_profiles require adaptive fusion")
         worker = DeepSeekBatch(e, cache, singles, sizes, batch_mode,
                                shared_embed=config.get("shared_embed"), fusion=fusion,
-                               batch_prefill=prefill_mode)
+                               batch_prefill=prefill_mode,
+                               batch_kernel=config.get("batch_kernel", "stock"),
+                               batch_long_index=config.get("batch_long_index", "v11"),
+                               batch_index_min_tokens=config.get("batch_index_min_tokens", 65536))
         for lengths in profiles:
-            worker.capture_index_plan(index_modes(lengths))
+            worker.capture_index_plan(index_modes(lengths, worker.batch_long_index,
+                                                  worker.batch_index_min_tokens))
         if mode == "pool":
             worker.unpin()
         return worker

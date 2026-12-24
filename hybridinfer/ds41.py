@@ -307,9 +307,13 @@ def open_engine(model_dir, capacity=CAPACITY):
 
 def set_plan(e, name):
     """Change only future captures. Existing device graphs are immutable."""
-    variants = {"tp8": 0, "rows": 3, "v11": 11, "v13": 13}
+    variants = {"tp8": 0, "rows": 3, "v11": 11, "v13": 13, "v17": 17, "v18": 18, "v19": 19}
     if name not in variants:
         raise ValueError("unsupported decode plan")
+    if name == "v17" and not hasattr(e.indexed_attn.lib, "ds41_index_select_workers"):
+        raise ValueError("V17 requires a 30-worker select build")
+    if name in ("v18","v19") and not hasattr(e.indexed_attn.lib, "ds41_local_allow_rows"):
+        raise ValueError("V18 and V19 require an L20 row-sharded build")
     e.indexed_attn.local_variant = variants[name]
     e.indexed_attn.paired = frozenset()
     e.indexed_attn.wide = False

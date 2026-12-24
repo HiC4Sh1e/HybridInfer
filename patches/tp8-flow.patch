@@ -1,0 +1,103 @@
+--- a/csrc/attn_normal.asc
++++ b/csrc/attn_normal.asc
+@@ -2630,5 +2630,5 @@
+ namespace ag_normal {
+
+-template <bool WithComm, unsigned WinPreSteps = 12u, bool FastT6 = false>
++template <bool WithComm, unsigned WinPreSteps = 12u, bool FastT6 = false, bool Overlap = false>
+ __aicore__ inline void run_fused_mx8_stages1_8(
+         __gm__ uint8_t* b_in,
+@@ -2919,5 +2919,11 @@
+         if constexpr (WithComm) {
+             asc_sync_inter_wait(PIPE_S, 10);
+-            if ((blk & 7u) < 2u) { asc_sync_intra_arrive(PIPE_S, 14); }
++            if constexpr (Overlap) {
++                // AIV 40..55 have no mHC duties at the next tile's start.
++                if (blk>=20u && blk<24u) {
++                    asc_sync_intra_arrive(PIPE_S,14);
++                    asc_sync_intra_arrive(PIPE_S,30);
++                }
++            } else if ((blk & 7u) < 2u) { asc_sync_intra_arrive(PIPE_S, 14); }
+         }
+
+@@ -2930,10 +2936,20 @@
+             asc_sync_inter_arrive(PIPE_FIX, 9);
+             asc_sync_inter_wait(PIPE_S, 9);
+-            if ((blk & 7u) >= 2u && (blk & 7u) < 4u) { asc_sync_intra_arrive(PIPE_S, 15); }
++            if constexpr (Overlap) {
++                if (blk>=24u && blk<28u) {
++                    asc_sync_intra_arrive(PIPE_S,15);
++                    asc_sync_intra_arrive(PIPE_S,31);
++                }
++            } else if ((blk & 7u) >= 2u && (blk & 7u) < 4u) { asc_sync_intra_arrive(PIPE_S, 15); }
+         }
+     }
+     if ASC_IS_AIV {
+         if constexpr (WithComm) {
+-            if (lane == 0u && (blk & 7u) < 2u) {
++            if constexpr (Overlap) {
++                if (blk>=20u && blk<24u)
++                    ag_reduce::ag_mte_pull_1rtt_fastpoll(out,T,rank,wins,2u*(blk-20u)+lane,14);
++                if (blk>=24u && blk<28u)
++                    ag_reduce::ag_mte_pull_1rtt_fastpoll(out,T,rank,wins,2u*(blk-20u)+lane,15);
++            } else if (lane == 0u && (blk & 7u) < 2u) {
+                 const unsigned mte_lane = ((blk >> 3) << 1) | (blk & 1u);
+                 ag_reduce::ag_mte_pull_1rtt_fastpoll(out, T, rank, wins, mte_lane, 14);
+@@ -3236,5 +3252,5 @@
+ }
+
+-template <unsigned MergeMode, bool WithComm, bool FastT6 = false>
++template <unsigned MergeMode, bool WithComm, bool FastT6 = false, bool Overlap = false>
+ __aicore__ inline void run_fused_hc_mx8_body(
+         __gm__ uint8_t* b_in, __gm__ uint8_t* sb_in,
+@@ -3268,5 +3284,5 @@
+         }
+     }
+-    run_fused_mx8_stages1_8<WithComm, 20u, FastT6>(
++    run_fused_mx8_stages1_8<WithComm, 20u, FastT6, Overlap>(
+         b_in, qn, kn, b_q, sb_q, b_a, sb_a, b_b, sb_b,
+         ring, cp, table, sink, out, ws,
+--- a/csrc/normal_batch.h
++++ b/csrc/normal_batch.h
+@@ -5,5 +5,5 @@
+ // All workspaces are request-local. Rendezvous protects reuse of the reduction
+ // windows and the per-core scratch between consecutive six-row tiles.
+-template<unsigned Merge>
++template<unsigned Merge, bool Overlap = false>
+ __global__ __mix__(1, 2) __schedmode__(1) void ag_normal_tiles(
+         __gm__ uint64_t* table, unsigned batch, unsigned pos, unsigned ncp,
+@@ -17,5 +17,5 @@
+         __gm__ uint64_t* p = table + lane * 32u;
+ #define AG_ADDR(type, i) reinterpret_cast<__gm__ type*>(p[i])
+-        ag_normal::run_fused_hc_mx8_body<Merge, true, true>(
++        ag_normal::run_fused_hc_mx8_body<Merge, true, true, Overlap>(
+             AG_ADDR(uint8_t,0), AG_ADDR(uint8_t,1), AG_ADDR(uint8_t,2), AG_ADDR(uint8_t,3),
+             AG_ADDR(uint8_t,4), AG_ADDR(uint8_t,5), AG_ADDR(uint8_t,6), AG_ADDR(uint8_t,7),
+@@ -28,5 +28,9 @@
+             pos, ncp, stride, 6u, eps, fp32, hc_eps, rms, rounds, 9u, rank, wins);
+ #undef AG_ADDR
+-        if (lane + 1u < batch) ag_normal::rendezvous();
++        // Overlap requires disjoint per-lane storage. Each stripe is
++        // revisited by the same AIV, preserving the original wire epochs.
++        if constexpr (!Overlap) {
++            if (lane + 1u < batch) ag_normal::rendezvous();
++        }
+     }
+ }
+@@ -45,2 +49,16 @@
+     return 0;
+ }
++
++extern "C" int ag_run_normal_overlap(uint64_t* table, unsigned batch, unsigned pos,
++        unsigned ncp, unsigned stride, unsigned merge, float eps, unsigned fp32,
++        float hc_eps, float rms, unsigned rounds, unsigned rank, void** windows, aclrtStream stream) {
++    if (!table || !windows || rank >= 8u || (batch != 2u && batch != 4u && batch != 8u)
++            || merge > 1u || (ncp != 0u && ncp != 512u)) return -1;
++    using W = uint32_t*;
++#define AG_TILES(m) ag_normal_tiles<m,true><<<32, 0, stream>>>(table, batch, pos, ncp, stride, eps, fp32, \
++        hc_eps, rms, rounds, rank, (W)windows[0], (W)windows[1], (W)windows[2], (W)windows[3], \
++        (W)windows[4], (W)windows[5], (W)windows[6], (W)windows[7])
++    if (merge) { AG_TILES(1u); } else { AG_TILES(0u); }
++#undef AG_TILES
++    return 0;
++}

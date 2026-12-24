@@ -1,0 +1,166 @@
+--- a/csrc/attn_indexed.asc
++++ b/csrc/attn_indexed.asc
+@@ -7354,4 +7354,44 @@
+ }
+
++__simd_vf__ inline void ag_sum30x16_plan_simd(__ubuf__ int32_t* out2_i32, __ubuf__ int32_t* plan_i32,
++                                              __ubuf__ float* all_cnts, bool is_pass3) {
++    vector_bool all = asc_create_mask_b32(PAT_ALL);
++    vector_float v_ac0 = asc_loadalign(all_cnts);
++    vector_float acc = v_ac0;
++    for (unsigned w = 1u; w < 30u; ++w) {
++        acc = asc_add(acc, asc_loadalign(all_cnts + w * 16u), all);
++    }
++    vector_int32_t bk_i = ag_best15_extract_reg(out2_i32, acc, 511.0f, all);
++
++    vector_int32_t lane_i = asc_arange(int32_t(0));
++    vector_uint32_t lane_u = reinterpret_cast<vector_uint32_t&>(lane_i);
++    vector_float bias23 = asc_duplicate_scalar(8388608.0f, all);
++    vector_int32_t mask22 = asc_duplicate_scalar(int32_t(0x3FFFFF), all);
++    vector_uint32_t base_16 = asc_shiftleft_scalar(asc_and(lane_u, asc_duplicate_scalar(31u, all), all), 4, all);
++    vector_uint32_t g_st = asc_add(base_16, reinterpret_cast<vector_uint32_t&>(bk_i), all);
++    vector_bool is15 = asc_eq(bk_i, asc_duplicate_scalar(int32_t(15), all), all);
++
++    vector_float st_f = asc_gather(all_cnts, g_st, all);
++    vector_float st_b = asc_add(st_f, bias23, all);
++    vector_int32_t st_i = asc_and(reinterpret_cast<vector_int32_t&>(st_b), mask22, all);
++    vector_int32_t prev_hi = asc_loadalign(plan_i32 + 128u);
++    st_i = asc_select(prev_hi, st_i, is15);
++
++    if (!is_pass3) {
++        asc_storealign(plan_i32 + 128u, st_i, all);
++    } else {
++        vector_int32_t idx_ge_i = asc_select(asc_duplicate_scalar(int32_t(15), all),
++                                             asc_add_scalar(bk_i, -1, all),
++                                             asc_eq(bk_i, asc_duplicate_scalar(int32_t(0), all), all));
++        vector_uint32_t g_ge = asc_add(base_16, reinterpret_cast<vector_uint32_t&>(idx_ge_i), all);
++        vector_float ge_f = asc_gather(all_cnts, g_ge, all);
++        vector_float ge_b = asc_add(ge_f, bias23, all);
++        vector_int32_t ge_i = asc_and(reinterpret_cast<vector_int32_t&>(ge_b), mask22, all);
++        vector_int32_t eq_i = asc_sub(ge_i, st_i, all);
++        asc_storealign(plan_i32, st_i, all);
++        asc_storealign(plan_i32 + 64u, eq_i, all);
++    }
++}
++
+ __simd_vf__ inline void ag_active_mask64_simd(__ubuf__ uint32_t* out_mask_u32, __ubuf__ int32_t* codes_ub,
+                                               unsigned n_vec, int32_t cutoff) {
+@@ -7584,5 +7624,5 @@
+ // - Moves WB Wave 1 preload to Gather Phase 2 so AIC work in blocks_select is only WQ_B + WA (~7.2 us)!
+ template <int SpecSource = -1, int Role = 0, bool Wide = false, bool RowSplit = false, bool Bracket = false,
+-          int Short = 0>
++          int Short = 0, bool Many = false>
+ __aicore__ inline void ag_blocks_select_mx8_overlap_body(
+         __gm__ int32_t* codes, __gm__ int32_t* allowed, __gm__ int32_t* picks,
+@@ -7596,4 +7636,7 @@
+         __gm__ uint8_t* b_wb, __gm__ uint8_t* sb_wb,
+         bool wb0_preloaded = false, bool defer_wb1 = false, unsigned pair_id = 0) {
++    static_assert(!Many || (RowSplit && Short == 1 && SpecSource != 1 && Role == 0));
++    constexpr unsigned Lanes = Many ? 30u : 10u;
++    constexpr unsigned Counters = 16u * Lanes;
+     constexpr bool MaybeS1 = (SpecSource < 0 || SpecSource == 1);
+     const unsigned src = (SpecSource >= 0) ? static_cast<unsigned>(SpecSource) : source;
+@@ -7655,10 +7698,14 @@
+         r = pid / 10u;
+         lane = pid % 10u;
+-        if constexpr (RowSplit) active = active && (r / 2u == pair_id);
++        if constexpr (Many) {
++            // Only two rows are needed locally. Use all 60 select workers.
++            r = 2u * pair_id + pid / Lanes;
++            lane = pid % Lanes;
++        } else if constexpr (RowSplit) active = active && (r / 2u == pair_id);
+         if constexpr (Role != 1) {
+         visible = active ? ((pos + r + 1u) / ratio) : 0u;
+         tiles = (visible + 63u) / 64u;
+-        t_lo = (lane * tiles) / 10u;
+-        t_hi = ((lane + 1u) * tiles) / 10u;
++        t_lo = (lane * tiles) / Lanes;
++        t_hi = ((lane + 1u) * tiles) / Lanes;
+         my_nvec = t_hi - t_lo;
+
+@@ -7666,5 +7713,5 @@
+         __ubuf__ int32_t* pbuf = reinterpret_cast<__ubuf__ int32_t*>(ub_base);                // 2304 B
+         __ubuf__ float* my_cnts = reinterpret_cast<__ubuf__ float*>(ub_base + 2304);          // 256 B
+-        __ubuf__ float* all_cnts = reinterpret_cast<__ubuf__ float*>(ub_base + 2560);         // 1024 B
++        __ubuf__ float* all_cnts = reinterpret_cast<__ubuf__ float*>(ub_base + (Many ? 163840u : 2560u));
+         __ubuf__ int32_t* best_ub = reinterpret_cast<__ubuf__ int32_t*>(ub_base + 3584);      // 256 B
+         __ubuf__ int32_t* plan_i32 = reinterpret_cast<__ubuf__ int32_t*>(ub_base + 3840);     // 768 B
+@@ -7697,5 +7744,5 @@
+             const bool search = active && !(Bracket && enclosed && digit >= 8);
+             const int shift = probe ? 8 : digit;
+-            const unsigned p_off = ((static_cast<unsigned>(digit) >> 2) & 1u) ? 0u : 160u;
++            const unsigned p_off = ((static_cast<unsigned>(digit) >> 2) & 1u) ? 0u : Counters;
+             const bool is_pass3 = (digit == 0);
+             if (search) {
+@@ -7727,8 +7774,9 @@
+             ag_rendezvous_aiv_only();
+             if (search) {
+-                asc_copy_gm2ub_align(all_cnts, meta_f32 + r * MStride + p_off, 160u * sizeof(float));
++                asc_copy_gm2ub_align(all_cnts, meta_f32 + r * MStride + p_off, Counters * sizeof(float));
+                 asc_sync_notify(PIPE_MTE2, PIPE_V, EVENT_ID0);
+                 asc_sync_wait(PIPE_MTE2, PIPE_V, EVENT_ID0);
+-                ag_sum10x16_plan_simd(best_ub, plan_i32, all_cnts, is_pass3);
++                if constexpr (Many) ag_sum30x16_plan_simd(best_ub, plan_i32, all_cnts, is_pass3);
++                else ag_sum10x16_plan_simd(best_ub, plan_i32, all_cnts, is_pass3);
+                 asc_sync_notify(PIPE_V, PIPE_S, EVENT_ID0);
+                 asc_sync_wait(PIPE_V, PIPE_S, EVENT_ID0);
+@@ -7917,4 +7965,9 @@
+     // Phase 3: lane==0 ZERO-PIPE_S pure-SIMD merge (takes_lo/takes_hi ALREADY known!) || lane==1 L20 || lanes 2..9 kv_ring+Q_rot16!
+     if ASC_IS_AIV {
++        if constexpr (Many) {
++            // Ring and RoPE still cover all six rows on every rank.
++            r = pid / 10u;
++            lane = pid % 10u;
++        }
+         if (!Short && Role != 1 && active && lane == 0u) {
+             constexpr unsigned WBufStride = 576u; // 9 * 64 int32s (256B aligned!)
+--- a/csrc/megamla.h
++++ b/csrc/megamla.h
+@@ -111,5 +111,5 @@
+
+ template<bool LI, bool Wide = false, int LocalSource = -1, bool RowSplit = false, bool Bracket = false,
+-         int Short = 0>
++         int Short = 0, bool Many = false>
+ __global__ __mix__(1, 2) __schedmode__(1) void megamla_pair(
+         __gm__ uint8_t* h_u8, __gm__ float* pre_in_gm, __gm__ uint8_t* fn_dual_u8,
+@@ -153,5 +153,5 @@
+     constexpr bool Index = LI || Local;
+     constexpr int Front = Local ? LocalSource : (LI ? -1 : 0);
+-    static_assert(!RowSplit || (Local && LocalSource != 1));
++    static_assert(!RowSplit || Local);
+     // Joint-Q bank 0 is Q-B, bank 1 is LI-Q on odd ranks, partner Q-B on
+     // even ranks. The front's redundant IQ pack on MLA is not consumed.
+@@ -190,5 +190,5 @@
+         else ag_rendezvous();
+         ML_MARK(3);
+-        ag_blocks_select_mx8_overlap_body<LocalSource, 0, false, RowSplit, Bracket, Short>(
++        ag_blocks_select_mx8_overlap_body<LocalSource, 0, false, RowSplit, Bracket, Short, Many>(
+             codes, allowed, picks, hist_gm, meta_gm, pos, src, pad,
+             ring_u8, new_kv_u8, kv_ring_u8, mx_ws, b_jq, sb_jq, joint_q_16,
+@@ -387,4 +387,20 @@
+         else if (source == 2u) { ML_LAUNCH(false, false, 2, false, false, 3) }
+         else { ML_LAUNCH(false, false, 0, false, false, 3) }
++    } else if (variant == 18u || variant == 19u) {
++        // L20 produces each rank's local allow rows. All four readers use
++        // the very same row_pair(rank). Only picks cross the TP8 fabric.
++        if (source == 1u) { ML_LAUNCH(false, false, 1, true, false, 1) }
++        else if (source == 2u) {
++            if (variant == 19u) { ML_LAUNCH(false, false, 2, true, false, 1, true) }
++            else { ML_LAUNCH(false, false, 2, true, false, 1) }
++        } else {
++            if (variant == 19u) { ML_LAUNCH(false, false, 0, true, false, 1, true) }
++            else { ML_LAUNCH(false, false, 0, true, false, 1) }
++        }
++    } else if (variant == 17u) {
++        // Preserve V11 scoring, L20 block maxima, exchange and materialization.
++        if (source == 1u) { ML_LAUNCH(false, false, 1, false, false, 1) }
++        else if (source == 2u) { ML_LAUNCH(false, false, 2, true, false, 1, true) }
++        else { ML_LAUNCH(false, false, 0, true, false, 1, true) }
+     } else if (variant == 11u) {
+         // Long sequences: keep row-sharded scoring and send each lane's
+@@ -434,2 +450,5 @@
+     return 0;
+ }
++
++extern "C" int ds41_local_allow_rows() { return 2; }
++extern "C" int ds41_index_select_workers() { return 30; }

@@ -1,0 +1,216 @@
+--- a/csrc/attn_normal.asc
++++ b/csrc/attn_normal.asc
+@@ -78,5 +78,5 @@
+ __aicore__ inline void ag_mte_pull_1rtt_fastpoll(
+         __gm__ float* io, unsigned rows, unsigned rank,
+-        __gm__ uint32_t** windows, unsigned lane, uint16_t wait_flag) {
++        __gm__ uint32_t** windows, unsigned lane, uint16_t wait_flag, uint64_t* ticks = nullptr) {
+     constexpr unsigned ColsPerLane = kRow / kLanes; // 320 cols
+     const unsigned n = rows * ColsPerLane;
+@@ -107,4 +107,5 @@
+
+     asc_sync_intra_wait(PIPE_S, wait_flag);
++    if (ticks) ticks[3] = asc_get_system_cycle();
+
+     asc_copy_gm2ub_align(work_fp32, io + lane * ColsPerLane, rows, ColsPerLane * 4u, 0, 0, false,
+@@ -127,4 +128,5 @@
+         }
+
++        if (ticks) ticks[4] = asc_get_system_cycle();
+         unsigned pulled_mask = (1u << rank);
+         for (unsigned tries = 0u; tries < V41_MTE_POLL_LIMIT; ++tries) {
+@@ -151,4 +153,5 @@
+             AG_FENCE(PIPE_S, PIPE_MTE2);
+         }
++        if (ticks) ticks[5] = asc_get_system_cycle();
+         if (pulled_mask != 0xFFu) {
+             status = 0x7fc00100U | (~pulled_mask & 0xFFu);
+@@ -2642,5 +2645,5 @@
+         unsigned pos, unsigned ncp, unsigned cp_stride,
+         unsigned T_in, float eps, unsigned stop_stage,
+-        unsigned rank, __gm__ uint32_t** wins) {
++        unsigned rank, __gm__ uint32_t** wins, uint64_t* ticks = nullptr) {
+     const unsigned T = FastT6 ? 6u : T_in;
+     auto *qn = reinterpret_cast<__gm__ bfloat16_t*>(qn_u8), *kn = reinterpret_cast<__gm__ bfloat16_t*>(kn_u8);
+@@ -2765,4 +2768,5 @@
+     }
+
++    if ASC_IS_AIV { if (ticks) ticks[1]=asc_get_system_cycle(); }
+     const bool early_wb01 = (FastT6 && idle_wb0_early);
+     const bool need_wb1 = active_in_stage4 && !early_wb01;
+@@ -2940,5 +2944,6 @@
+             } else if (lane == 0u && (blk & 7u) >= 2u && (blk & 7u) < 4u) {
+                 const unsigned mte_lane = 8u + (((blk >> 3) << 1) | (blk & 1u));
+-                ag_reduce::ag_mte_pull_1rtt_fastpoll(out, T, rank, wins, mte_lane, 15);
++                if (ticks) ticks[2]=asc_get_system_cycle();
++                ag_reduce::ag_mte_pull_1rtt_fastpoll(out, T, rank, wins, mte_lane, 15, ticks);
+             }
+         }
+@@ -3252,5 +3257,5 @@
+         __gm__ int32_t* cursor, unsigned pos, unsigned ncp, unsigned cp_stride,
+         unsigned T, float eps, unsigned x_is_fp32, float hc_eps, float hc_rms_eps, unsigned hc_rounds,
+-        unsigned stop_stage, unsigned rank, __gm__ uint32_t** wins) {
++        unsigned stop_stage, unsigned rank, __gm__ uint32_t** wins, uint64_t* ticks = nullptr) {
+     if ASC_IS_AIV { pos = resolve_live_pos(cursor, pos); }
+     fused_hc_stage0_nonblocking<MergeMode, FastT6>(
+@@ -3271,5 +3276,5 @@
+         b_in, qn, kn, b_q, sb_q, b_a, sb_a, b_b, sb_b,
+         ring, cp, table, sink, out, ws,
+-        pos, ncp, cp_stride, T, eps, stop_stage, rank, wins);
++        pos, ncp, cp_stride, T, eps, stop_stage, rank, wins, ticks);
+ }
+
+--- a/csrc/normal_batch.h
++++ b/csrc/normal_batch.h
+@@ -1,3 +1,13 @@
+ #pragma once
++static uint64_t* ds41_trace_dest = nullptr;
++extern "C" void ds41_set_attn_trace(uint64_t* address) { ds41_trace_dest = address; }
++__aicore__ inline void ds41_trace_store(__gm__ uint64_t* dst, uint64_t* cycles) {
++    asc_sync_pipe(PIPE_ALL);
++    __ubuf__ uint64_t* buf = (__ubuf__ uint64_t*)asc_get_phy_buf_addr(0);
++    for (unsigned i=0; i<8u; ++i) buf[i] = cycles[i];
++    asc_sync_pipe(PIPE_ALL);
++    asc_copy_ub2gm_align((__gm__ uint32_t*)dst, (__ubuf__ uint32_t*)buf, 64u);
++    asc_sync_pipe(PIPE_ALL);
++}
+
+ // Each descriptor lives in GM for the lifetime of the captured graph. Slots
+@@ -11,5 +21,5 @@
+         unsigned rank, __gm__ uint32_t* w0, __gm__ uint32_t* w1,
+         __gm__ uint32_t* w2, __gm__ uint32_t* w3, __gm__ uint32_t* w4, __gm__ uint32_t* w5,
+-        __gm__ uint32_t* w6, __gm__ uint32_t* w7) {
++        __gm__ uint32_t* w6, __gm__ uint32_t* w7, __gm__ uint64_t* trace) {
+     asc_init();
+     __gm__ uint32_t* wins[8] = {w0,w1,w2,w3,w4,w5,w6,w7};
+@@ -17,4 +27,6 @@
+         __gm__ uint64_t* p = table + lane * 32u;
+ #define AG_ADDR(type, i) reinterpret_cast<__gm__ type*>(p[i])
++        uint64_t t[8] = {};
++        if ASC_IS_AIV { t[0]=asc_get_system_cycle(); }
+         ag_normal::run_fused_hc_mx8_body<Merge, true, true>(
+             AG_ADDR(uint8_t,0), AG_ADDR(uint8_t,1), AG_ADDR(uint8_t,2), AG_ADDR(uint8_t,3),
+@@ -26,6 +38,12 @@
+             AG_ADDR(float,24), AG_ADDR(bfloat16_t,25), nullptr, AG_ADDR(bfloat16_t,27),
+             AG_ADDR(float,28), AG_ADDR(float,29), AG_ADDR(float,30), AG_ADDR(int32_t,31),
+-            pos, ncp, stride, 6u, eps, fp32, hc_eps, rms, rounds, 9u, rank, wins);
++            pos, ncp, stride, 6u, eps, fp32, hc_eps, rms, rounds, 9u, rank, wins, t);
+ #undef AG_ADDR
++        if ASC_IS_AIV {
++            if (trace && block_idx==2u && asc_get_sub_block_id()==0u) {
++                t[6] = asc_get_system_cycle();
++                ds41_trace_store(trace + lane*8u,t);
++            }
++        }
+         if (lane + 1u < batch) ag_normal::rendezvous();
+     }
+@@ -40,5 +58,5 @@
+ #define AG_TILES(m) ag_normal_tiles<m><<<32, 0, stream>>>(table, batch, pos, ncp, stride, eps, fp32, \
+         hc_eps, rms, rounds, rank, (W)windows[0], (W)windows[1], (W)windows[2], (W)windows[3], \
+-        (W)windows[4], (W)windows[5], (W)windows[6], (W)windows[7])
++        (W)windows[4], (W)windows[5], (W)windows[6], (W)windows[7], ds41_trace_dest)
+     if (merge) { AG_TILES(1u); } else { AG_TILES(0u); }
+ #undef AG_TILES
+--- a/csrc/moe.asc
++++ b/csrc/moe.asc
+@@ -5478,5 +5478,5 @@
+ __aicore__ inline void mega_pull_fast64_1rtt(
+         __gm__ float* out, __gm__ float* routed_sum, __gm__ float* shared_r,
+-        unsigned rows, unsigned rank, __gm__ uint32_t** windows, unsigned col_lane, unsigned has_routed) {
++        unsigned rows, unsigned rank, __gm__ uint32_t** windows, unsigned col_lane, unsigned has_routed, uint64_t* ticks = nullptr) {
+     using namespace tpot_mte_fast64;
+     constexpr unsigned ColBytes = kCols64 * 4u;
+@@ -5531,4 +5531,5 @@
+     asc_sync_notify(PIPE_MTE2, PIPE_V, EVENT_ID4);
+     asc_sync_wait(PIPE_MTE2, PIPE_V, EVENT_ID4);
++    if (ticks) ticks[3]=asc_get_system_cycle();
+     if constexpr (BF16Wire) {
+         if (has_routed) {
+@@ -5566,4 +5567,5 @@
+         }
+
++        if (ticks) ticks[4]=asc_get_system_cycle();
+         for (unsigned tries = 0u; pulled_mask != 0xFFu && tries < V41_MTE_POLL_LIMIT; ++tries) {
+             pulled_mask = mega_poll_pull_peers_fast64<BF16Wire>(
+@@ -5572,4 +5574,5 @@
+             MEGA_V20_FENCE(PIPE_S, PIPE_MTE2);
+         }
++        if (ticks) ticks[5]=asc_get_system_cycle();
+         if (pulled_mask != 0xFFu) {
+             status = 0x7fc00100U | (~pulled_mask & 0xFFu);
+@@ -8843,5 +8846,5 @@
+         __gm__ float* up, __gm__ float* down, unsigned rows, unsigned rank,
+         __gm__ bfloat16_t* mid_r, __gm__ float* shared_r, __gm__ float* out_final,
+-        __gm__ uint32_t** windows = nullptr, unsigned pair_index = 0u) {
++        __gm__ uint32_t** windows = nullptr, unsigned pair_index = 0u, uint64_t* ticks = nullptr) {
+     uint16_t u_expert[36];
+     uint8_t slot_u[36], u_max_row[36];
+@@ -8849,4 +8852,5 @@
+     mega_build_plan_sym288<Exact7Slot>(ids, rows, u_expert, slot_u, u_max_row, n_experts);
+
++    if ASC_IS_AIV { if (ticks) { ticks[1]=asc_get_system_cycle(); ticks[7]=n_experts; } }
+     if (n_experts) {
+         mega_w13_sym288_tn128_paired<true, true>(
+@@ -8872,4 +8876,5 @@
+     mega_stage6_to_stage7_sync_no_aiv_mte2_stall();
+
++    if ASC_IS_AIV { if (ticks) ticks[2]=asc_get_system_cycle(); }
+     if constexpr (!Exact7Slot && WithComm) {
+         if (n_experts) {
+@@ -8881,5 +8886,5 @@
+             const unsigned col_lane = block_idx + asc_get_sub_block_id() * Workers;
+             mega_pull_fast64_1rtt<BF16Wire>(
+-                out_final, down, shared_r, rows, rank, windows, col_lane, unsigned(n_experts != 0u));
++                out_final, down, shared_r, rows, rank, windows, col_lane, unsigned(n_experts != 0u), ticks);
+         }
+     } else if (n_experts) {
+--- a/csrc/moe_batch.h
++++ b/csrc/moe_batch.h
+@@ -1,3 +1,13 @@
+ #pragma once
++static uint64_t* ds41_trace_dest = nullptr;
++extern "C" void ds41_set_moe_trace(uint64_t* address) { ds41_trace_dest = address; }
++__aicore__ inline void ds41_trace_store(__gm__ uint64_t* dst, uint64_t* cycles) {
++    asc_sync_pipe(PIPE_ALL);
++    __ubuf__ uint64_t* buf = (__ubuf__ uint64_t*)asc_get_phy_buf_addr(0);
++    for (unsigned i=0; i<8u; ++i) buf[i] = cycles[i];
++    asc_sync_pipe(PIPE_ALL);
++    asc_copy_ub2gm_align((__gm__ uint32_t*)dst, (__ubuf__ uint32_t*)buf, 64u);
++    asc_sync_pipe(PIPE_ALL);
++}
+
+ // Included at the end of moe.asc. Inputs are individual kernel arguments:
+@@ -25,5 +35,5 @@
+         float eps, float rms,
+         __gm__ uint32_t* w0, __gm__ uint32_t* w1, __gm__ uint32_t* w2, __gm__ uint32_t* w3,
+-        __gm__ uint32_t* w4, __gm__ uint32_t* w5, __gm__ uint32_t* w6, __gm__ uint32_t* w7) {
++        __gm__ uint32_t* w4, __gm__ uint32_t* w5, __gm__ uint32_t* w6, __gm__ uint32_t* w7, __gm__ uint64_t* trace) {
+     asc_init();
+     constexpr unsigned Rows = 6u, Pair = 2u * Rows, D = 5120u;
+@@ -106,9 +116,18 @@
+                 }
+             }
++            uint64_t t[8] = {};
++            if ASC_IS_AIV { t[0]=asc_get_system_cycle(); }
+             mega_routed_tp8<true, false, true, true>(
+                 a + j * ABytes, b, sa + j * (ABytes / 32u), sb,
+                 da + j * DaBytes, db, dsa + j * (DaBytes / 32u), dsb, table,
+                 ids + j * Rows * 8u, coeff + j * Rows * 8u, up, down, Rows, rank,
+-                mid_r, shared_r + j * Rows * D, out + lane * Rows * D, windows, j);
++                mid_r, shared_r + j * Rows * D, out + lane * Rows * D, windows, j, t);
++            if ASC_IS_AIV {
++                if (trace && block_idx==0u && asc_get_sub_block_id()==0u) {
++                    asc_sync_pipe(PIPE_ALL);
++                    t[6]=asc_get_system_cycle();
++                    ds41_trace_store(trace + lane*8u,t);
++                }
++            }
+             // All cores drain W2, reads of shared scratch, and the wire
+             // stores before any participant can start the next request.
+@@ -148,5 +167,5 @@
+         (BF)ptr[34], (FP)ptr[35], (FP)ptr[36], (FP)ptr[37], (FP)ptr[38],
+         eps, rms, (W)windows[0], (W)windows[1], (W)windows[2], (W)windows[3],
+-        (W)windows[4], (W)windows[5], (W)windows[6], (W)windows[7]);
++        (W)windows[4], (W)windows[5], (W)windows[6], (W)windows[7], ds41_trace_dest);
+     return 0;
+ }

@@ -73,6 +73,23 @@ class NativeMoETest(unittest.TestCase):
         self.assertEqual([a-src[0][0] for row in src for a in row],
                          [i*6*4*5120*2 for i in range(b*22)])
 
+    def test_paired_wire_abi(self):
+        runner = _runner()
+        for bad in (True, -1, 2, 3):
+            with self.assertRaises(ValueError):
+                NativeTiles(runner, 2, variant=bad)
+        with self.assertRaises(RuntimeError):
+            NativeTiles(runner, 2, variant=1)
+        runner.lib.project_ffn_tp8_dual = fn = Mock(return_value=0)
+        for variant in (1,):
+            op = NativeTiles(runner, 4, variant=variant)
+            op(0, _inputs(4))
+            args = fn.call_args.args
+            self.assertEqual(args[1:7], (4, 5, *_SCALARS))
+            self.assertEqual((args[7].value, args[8]), (123,variant))
+            self.assertEqual(fn.argtypes[-1], ctypes.c_uint)
+        runner.lib.project_ffn_tp8_batch_bf16.assert_not_called()
+
     def test_one_call_per_layer_and_stable_pointers(self):
         for batch in (2, 4, 8):
             with self.subTest(batch=batch):

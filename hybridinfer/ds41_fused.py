@@ -6,12 +6,14 @@ import torch
 
 
 class NormalBatch:
-    def __init__(self, lanes):
+    def __init__(self, lanes, *, overlap=False):
         self.count = len(lanes)
         if self.count not in (2, 4, 8):
             raise ValueError("expected 2, 4 or 8 lanes")
         self.device = lanes[0].device
-        self.fn = lanes[0].normal_attn.lib.ag_run_normal_tiles
+        self.overlap = overlap
+        lib = lanes[0].normal_attn.lib
+        self.fn = lib.ag_run_normal_overlap if overlap else lib.ag_run_normal_tiles
         p, u, f = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_float
         self.fn.argtypes = [p, u, u, u, u, u, f, u, f, f, u, u, ctypes.POINTER(p), p]
         self.fn.restype = ctypes.c_int
@@ -37,6 +39,15 @@ class NormalBatch:
         if key not in self.tables:
             if len({r[31] for r in key}) != self.count:
                 raise ValueError("shared cursor")
+            if self.overlap:
+                # Writes from different lanes may now overlap. Aliases within
+                # the same lane (e.g. in-place HC) remain legal.
+                owned = set()
+                for row in key:
+                    current = {row[j] for j in (10, 14, 15, 25, 27, 28, 29, 30, 31) if row[j]}
+                    if current & owned:
+                        raise ValueError("overlap requires private attention buffers")
+                    owned.update(current)
             # Created during warmup. The same graph pointers must be used
             # during capture, including the preceding MoE output buffers.
             self.tables[key] = torch.tensor(key, dtype=torch.int64, device=self.device)

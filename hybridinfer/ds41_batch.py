@@ -184,27 +184,37 @@ def _attention(e, i, state, embeddings, pairs, normal=None):
     return h, attn, pre, post, comb
 
 
+KERNELS = {
+    "both": (0, False), "wire": (1, False),
+    "flow": (0, True), "flow_wire": (1, True),
+}
+
+
 @torch.inference_mode()
-def batch_step(lanes, *, shared_embed=True, fusion="none"):
+def batch_step(lanes, *, shared_embed=True, fusion="none", trace=None):
     """Enqueue one speculative round for every request, updating g_out_pkt."""
     workspace = prepare_batch(lanes)
     if workspace is None:
         lanes[0]._graph_step_body()
         return
-    if fusion not in ("none", "attention", "moe", "both"):
+    if fusion not in KERNELS and fusion not in ("none", "attention", "moe"):
         raise ValueError("invalid fusion plan")
     target = workspace.target
     normal = [None] * len(lanes)
-    if fusion in ("moe", "both"):
-        if not hasattr(workspace, "native"):
+    variant, overlap = KERNELS.get(fusion, (0, False))
+    if fusion in KERNELS or fusion == "moe":
+        attr = "native_wire" if variant else "native"
+        if not hasattr(workspace, attr):
             from .ds41_moe import NativeTiles
-            workspace.native = NativeTiles(lanes[0].target_moe, len(lanes))
-        target = workspace.native
-    if fusion in ("attention", "both"):
-        if not hasattr(workspace, "normal"):
+            args = {"variant": variant} if variant else {}
+            setattr(workspace, attr, NativeTiles(lanes[0].target_moe, len(lanes), **args))
+        target = getattr(workspace, attr)
+    if fusion in KERNELS or fusion == "attention":
+        attr = "flow" if overlap else "normal"
+        if not hasattr(workspace, attr):
             from .ds41_fused import NormalBatch
-            workspace.normal = NormalBatch(lanes)
-        normal = workspace.normal.proxies
+            setattr(workspace, attr, NormalBatch(lanes, overlap=True) if overlap else NormalBatch(lanes))
+        normal = getattr(workspace, attr).proxies
     _propose(lanes, workspace, shared_embed)
     embeddings, states = [], []
     pairs = [[None] * 3 for _ in lanes]
@@ -212,10 +222,18 @@ def batch_step(lanes, *, shared_embed=True, fusion="none"):
         projection, h, pre = e.input_engram(e.g_block)
         embeddings.append(projection)
         states.append((h, pre, None))
+    if trace is not None:
+        trace.mark()
     for i in range(40):
+        if trace is not None:
+            trace.layer(i)
         attention = [_attention(e, i, states[j], embeddings[j], pairs[j], normal[j])
                      for j, e in enumerate(lanes)]
+        if trace is not None:
+            trace.mark()
         outputs = target(i, attention)
+        if trace is not None:
+            trace.mark()
         states = [(h, pre, (x, post, comb)) for h, x, pre, post, comb in outputs]
     # The verifier returns shared prev_cursor scratch. Consume it in the
     # paired seed kernel before invoking another request's verifier.

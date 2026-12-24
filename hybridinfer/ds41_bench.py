@@ -33,6 +33,15 @@ def launch():
     dist.init_process_group("hccl")
     try:
         root = Path(os.environ["DS41_MODEL"])
+        if os.getenv("DS41_STAGE") == "batch_screen":
+            from .ds41_batch_screen import run as screen_batch
+            return screen_batch(root, megamla)
+        if os.getenv("DS41_STAGE") == "batch_scale":
+            from .ds41_scale import run as scale
+            return scale(root, megamla)
+        if os.getenv("DS41_STAGE") == "batch_clock":
+            from .ds41_batch_clock import run as clock_batch
+            return clock_batch(root, megamla)
         if os.getenv("DS41_STAGE") == "pool_service":
             from .ds41_service_bench import run as service
             return service(root, megamla)
