@@ -1,4 +1,4 @@
-"""B1 KV ownership. Manager pages use logical token positions, never TPOT41 byte addresses."""
+"""HybridInfer-owned, single-request block tables for the DS41 Ascend layouts."""
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -10,73 +10,121 @@ class Group:
     block_size: int
     width: int
     ring: bool = False
+    reach: int = 0
 
     def needed(self, end):
         return 1 if self.ring else (end + self.block_size - 1) // self.block_size
 
 
 class Pages:
-    """One active lease. Keep all attention pages until release, even for sliding windows."""
+    """One immutable prefix plus one live B1 request. IDs are global across cache groups."""
 
-    def __init__(self, groups, blocks, capacity, device, zero):
+    def __init__(self, groups, blocks, capacity, device, zero, *, copy_block=None, max_step=None):
         self.groups = tuple(groups)
         if (blocks < 2 or not self.groups or capacity <= 0
-                or any(g.width <= 0 or g.block_size <= 0 or (g.ring and g.width != 1)
+                or any(g.width <= 0 or g.block_size <= 0 or (g.ring and g.width != 1) or g.reach < 0
                        for g in self.groups)):
             raise ValueError("invalid KV layout")
         self.capacity, self.blocks, self.device = capacity, blocks, device
-        self.tables = tuple(torch.zeros((1, g.width), dtype=torch.int32, device=device)
-                            for g in self.groups)
-        self.zero = zero
-        self._ring = torch.tensor([[g.ring] for g in self.groups], dtype=torch.bool, device=device)
+        self.max_step = max_step or capacity
+        self._table = torch.zeros((len(groups), max(g.width for g in groups)), dtype=torch.int32, device=device)
+        self.tables = tuple(self._table[i:i+1, :g.width] for i, g in enumerate(groups))
+        self.zero, self.copy_block = zero, copy_block
+        self._sizes = torch.tensor([[g.block_size] for g in groups], dtype=torch.int64, device=device)
+        self._ring = torch.tensor([[g.ring] for g in groups], dtype=torch.bool, device=device)
+        self._divisors = self._sizes.masked_fill(self._ring, capacity + 1)
         self._bases = None
-        self.end = self.live = self.peak = 0
+        self.end = self.live = self.peak = self.pinned = self.prefix = self.committed = 0
+        self._snapshot = ()
+
+    def unpin(self):
+        if self.end:
+            raise RuntimeError("cannot release a prefix in use")
+        self._snapshot = ()
+        self.prefix = self.pinned = 0
+
+    def _plan(self, end, reuse):
+        first = self.pinned + 1
+        tables, copies, clear = [], [], [0]
+        contiguous = not reuse
+        for i, g in enumerate(self.groups):
+            n = g.needed(end)
+            if n > g.width:
+                raise ValueError("block table cannot address the requested positions")
+            prior = self._snapshot[i] if reuse else ()
+            # Only whole, immutable logical pages can be shared. The final partial
+            # page and the ring need a private copy before any speculative writes.
+            shared = self.prefix // g.block_size if reuse and not g.ring else 0
+            fresh = n - shared
+            physical = fresh
+            if g.reach and not g.ring:
+                # Include the open block at either boundary and up to five rejected rows.
+                physical = min(fresh, g.needed(g.reach + self.max_step + 5 + g.block_size - 1))
+            if physical < fresh:
+                contiguous = False
+            if first + physical > self.blocks:
+                raise MemoryError(f"need at least {first+physical} blocks including null, have {self.blocks}")
+            if g.ring:
+                clear.append(first)
+            if shared < len(prior):
+                copies.append((i, prior[shared], first))
+            tables.append(tuple(prior[:shared]) + tuple(first + j % physical for j in range(fresh)))
+            first += physical
+        return first - 1 - self.pinned, tuple(tables), copies, clear, contiguous
 
     @contextmanager
-    def reserve(self, end):
+    def reserve(self, end, *, reuse=False, pin=False):
         if self.end:
             raise RuntimeError("KV pages already reserved")
         if not 0 < end <= self.capacity:
             raise ValueError("request exceeds model capacity")
-        counts = [g.needed(end) for g in self.groups]
-        if any(n > g.width for n, g in zip(counts, self.groups)):
-            raise ValueError("block table cannot address the requested positions")
-        if sum(counts) >= self.blocks:
-            raise MemoryError(f"need {sum(counts)} blocks plus null, have {self.blocks}")
-        # Ensure admission is atomic. Blocks from different groups may alias the
-        # same backing store, so an ID belongs to exactly one group per lease.
-        self.end, self.live = end, sum(counts)
-        self.peak = max(self.peak, self.live)
+        if (reuse and (not self.pinned or end <= self.prefix)) or (pin and (self.pinned or reuse)):
+            raise ValueError("invalid pinned KV request")
+        count, tables, copies, clear, contiguous = self._plan(end, reuse)
+        if copies and self.copy_block is None:
+            raise RuntimeError("prefix needs a private tail or ring copy")
+        self.end, self.live, self.committed = end, count, self.prefix if reuse else 0
+        self.peak = max(self.peak, self.live + self.pinned)
         try:
-            first = 1
-            zero_ids = [0]
-            bases = []
-            for table, group, count in zip(self.tables, self.groups, counts):
-                table[0, :count] = torch.arange(first, first + count, dtype=torch.int32, device=self.device)
-                bases.append([first * group.block_size])
-                if group.ring:
-                    zero_ids.append(first)
-                first += count
-            self._bases = torch.tensor(bases, dtype=torch.int64, device=self.device)
-            self.zero(zero_ids)
+            for table, ids in zip(self.tables, tables):
+                table[0, :len(ids)] = torch.tensor(ids, dtype=torch.int32, device=self.device)
+            if contiguous:
+                self._bases = torch.tensor([[t[0] * g.block_size] for t, g in zip(tables, self.groups)],
+                                           dtype=torch.int64, device=self.device)
+            self.zero(clear)
+            for args in copies:
+                self.copy_block(*args)
             yield
+            if pin:
+                if self.committed != end:
+                    raise RuntimeError("cannot publish an incomplete prefix")
+                self.pinned, self.prefix, self._snapshot = count, end, tables
         finally:
             self._bases = None
-            self.end = self.live = 0
-            for table in self.tables:
-                table.zero_()
+            self.end = self.live = self.committed = 0
+            self._table.zero_()
+
+    def commit(self, start, count):
+        if start != self.committed or count < 1 or start + count > self.end:
+            raise ValueError("invalid KV commit")
+        self.committed += count
 
     def slots(self, positions, start, rows):
-        if rows < 1 or start < 0 or start + rows > self.end:
+        if rows < 1 or rows > self.max_step or start < 0 or start + rows > self.end:
             raise ValueError("unreserved KV positions")
-        # Ascend passes 128-byte aligned int64 rows to the metadata builders.
-        # The B1 reservation guarantees consecutive block IDs within each group.
-        # Build all slot rows at once. A scattered allocator must gather by table instead.
         out = torch.empty((len(self.groups), (rows + 15) // 16 * 16),
                           dtype=torch.int64, device=self.device)[:, :rows]
-        torch.add(self._bases, positions, out=out)
+        if self._bases is not None:
+            torch.add(self._bases, positions, out=out)
+        else:
+            columns = positions // self._divisors
+            ids = self._table.gather(1, columns)
+            torch.add(ids * self._sizes, positions % self._sizes, out=out)
         return out.masked_fill_(self._ring, -1)
 
     def stats(self):
-        return dict(total=self.blocks, reserved_null=1, active=self.live, peak=self.peak,
-                    free=self.blocks - self.live - 1)
+        result = dict(total=self.blocks, reserved_null=1, active=self.live, peak=self.peak,
+                      free=self.blocks - self.live - self.pinned - 1)
+        if self.pinned:
+            result.update(pinned=self.pinned, prefix_tokens=self.prefix)
+        return result

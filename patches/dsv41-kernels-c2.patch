@@ -1,0 +1,19 @@
+--- a/src/dsv41_kernels/attention/source_cache.py
++++ b/src/dsv41_kernels/attention/source_cache.py
+@@ -651,5 +651,5 @@
+
+         reindex, all_specs = compile_source_consumer(6, *reindex_layout, ratio=2, body_only=True)
+-        reindex_specs = all_specs[3:]
++        reindex_specs = all_specs[3:14]
+
+     @kernel(schedmode=1)
+--- a/src/dsv41_kernels/_internal/ascendc.py
++++ b/src/dsv41_kernels/_internal/ascendc.py
+@@ -50,6 +50,7 @@
+         "f32": torch.float32,
+         "ui8": torch.uint8,
+         "ui16": torch.uint16,
++        "ui32": torch.uint32,
+         "i16": torch.int16,
+         "f8E4M3FN": torch.float8_e4m3fn,
+         "i32": torch.int32,

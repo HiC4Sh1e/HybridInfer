@@ -14,31 +14,28 @@ class _Capture:
     stream: object
 
 
-class DecodeGraphs:
+class TensorGraphs:
     """One entry per batch/layout and execution stream. Use from one scheduler."""
 
-    def __init__(self, decode: Callable, max_graphs: int = 16):
+    def __init__(self, operation: Callable, max_graphs: int = 16):
         if max_graphs < 1:
             raise ValueError("max_graphs must be positive")
-        self.decode = decode
+        self.operation = operation
         self.max_graphs = max_graphs
         self.entries = {}
         self.captures = self.replays = self.eager_calls = 0
 
     @torch.inference_mode()
-    def _block(self, ids, history, valid, steps):
-        args = (ids, history, valid)
+    def __call__(self, *args):
+        return self._execute(self.operation, args, None)
+
+    def _execute(self, run, args, tag):
+        ids = args[0]
         if ids.device.type != "npu" or any(x.device != ids.device for x in args):
-            raise ValueError("a graph needs all three tensors on the same Ascend NPU")
+            raise ValueError("a graph needs all tensors on the same Ascend NPU")
         npu = torch.npu
         current = npu.current_stream(ids.device)
-        key = (steps, ids.device, current.npu_stream, tuple((tuple(x.shape),x.dtype) for x in args))
-        def run(x, cache, lengths):
-            generated = []
-            for _ in range(steps):
-                x, cache, lengths = self.decode(x, cache, lengths)
-                generated.append(x)
-            return torch.stack(generated, dim=1), cache, lengths
+        key = (tag, ids.device, current.npu_stream, tuple((tuple(x.shape),x.dtype) for x in args))
         entry = self.entries.get(key)
         if entry is None:
             if len(self.entries) >= self.max_graphs:
@@ -66,6 +63,21 @@ class DecodeGraphs:
         # Scheduler owns its tokens and KV. Subsequent graph replays must
         # not overwrite data held by other requests or the prefix cache.
         return tuple(t.clone() for t in entry.outputs)
+
+class DecodeGraphs(TensorGraphs):
+    def __init__(self, decode: Callable, max_graphs: int = 16):
+        super().__init__(decode, max_graphs)
+        self.decode = decode
+
+    @torch.inference_mode()
+    def _block(self, ids, history, valid, steps):
+        def run(x, cache, lengths):
+            generated = []
+            for _ in range(steps):
+                x, cache, lengths = self.decode(x, cache, lengths)
+                generated.append(x)
+            return torch.stack(generated, dim=1), cache, lengths
+        return self._execute(run, (ids, history, valid), steps)
 
     def __call__(self, ids, history, valid):
         tokens, history, valid = self._block(ids, history, valid, 1)

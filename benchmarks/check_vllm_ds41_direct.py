@@ -7,6 +7,7 @@ import torch
 import triton
 
 from hybridinfer.models.ds41_single import DS41Single
+from hybridinfer.backends.vllm_ascend.dspark import Draft
 from hybridinfer.backends.vllm_ascend.pages import Pages
 from hybridinfer.backends.vllm_ascend.rank import RankTarget, _layout
 
@@ -17,6 +18,7 @@ def main():
         import vllm_ascend.worker.v2.attn_utils  # noqa: F401
         from vllm_ascend.attention.dsa_v41 import _request_counts, compressed_slot_mapping
         from vllm_ascend.models.deepseek_v41.low_latency import executor
+        from vllm_ascend.models.deepseek_v41.dspark import DSparkDeepseekV41ForCausalLM
         from vllm_ascend.models.deepseek_v41.model import AscendDeepseekV41LLMForCausalLM as Language
         from vllm_ascend.models.deepseek_v41.vl_model import AscendDeepseekV41ForCausalLM as Wrapper
         from vllm.forward_context import override_forward_context
@@ -35,6 +37,7 @@ def main():
         assert compressed_slot_mapping(m.slot_mapping, 2).tolist() == expected
         decodes, decode_rows, prefills, prefill_rows = _request_counts(m, 1)
         assert (prefill_rows, decode_rows) == ((n, 0) if prefill else (0, n))
+        assert m.causal == (n != 5)
         calls.append((prefill, n))
         return N(swa=N(num_reqs=1, num_actual_reqs=1, num_prefills=prefills, num_decodes=decodes,
                        causal=m.causal, global_metadata=None, dcp_read_layout=None, replay_block_table=None,
@@ -74,7 +77,8 @@ def main():
             return dict(engram_lookups={}, engram_mask=torch.ones(n, dtype=torch.bool))
 
         def __call__(self, **kw):
-            return Wrapper.forward(wrapper, **kw)
+            hidden = Wrapper.forward(wrapper, **kw)
+            return (hidden, [hidden]*3) if rank.draft else hidden
 
         def compute_logits(self, hidden):
             return torch.nn.functional.one_hot(hidden[:, 0].long() + 1, 129280).float()
@@ -87,6 +91,38 @@ def main():
     def one_layer(strategy, layer, nxt, pos, hidden, mix, ids, mhc):
         return hidden, mix
 
+    committed = []
+    draft_core = N(layers={str(i): layer for i in range(3)}, use_sequence_parallel_moe=False)
+    decoder = executor.DraftSpecializedDecoder(draft_core)
+
+    class SyntheticDraft:
+        model = staticmethod(decoder.try_forward)
+
+        def __call__(self, **kw):
+            return DSparkDeepseekV41ForCausalLM.forward(self, **kw)
+
+        def compute_draft_logits(self, h):
+            return torch.zeros(5, 129280)
+
+        def markov_embed(self, ids):
+            return ids
+
+        def markov_bias(self, ids):
+            return torch.nn.functional.one_hot(ids.long()+1, 129280).float()
+
+        def combine_hidden_states(self, states):
+            return states
+
+        def precompute_and_store_context_kv(self, h, pos, slots):
+            assert h.shape == (len(pos), 3)
+            assert len(slots) == 3 and slots[0].tolist() == (pos+8).tolist()
+            committed.extend(pos.tolist())
+
+    def boot(model, first, ids, rows, **kwargs):
+        if model is draft_core:
+            return (ids[:, None, None].float(), None, None), None, None
+        return None
+
     rank = RankTarget(Model(), cfg, cache, [[group], []], Pages(_layout(cfg, cache), 6, 32, "cpu", Mock()))
     worker = DS41Single(rank, 8, [])
     tp = N(rank_in_group=0, broadcast=lambda ids, src: ids)
@@ -94,7 +130,7 @@ def main():
             patch("vllm.forward_context.set_forward_context", side_effect=context), \
             patch("vllm_ascend.ops.rotary_embedding.update_cos_sin"), \
             patch.object(executor, "is_specialized_decode_enabled", return_value=True), \
-            patch.object(executor, "try_hc_boot_layer", return_value=None), \
+            patch.object(executor, "try_hc_boot_layer", side_effect=boot), \
             patch.object(executor, "try_forward_target_group", return_value=None), \
             patch.object(executor, "_run_single_layer", side_effect=one_layer):
         try:
@@ -106,6 +142,12 @@ def main():
             assert calls == [(True, 8), (True, 6), (False, 1), (False, 1), (True, 8), (True, 6), (False, 6)]
             assert selected == [False] * 6 + [True]
             assert Model.retire_engram_lookups.call_count == 7
+            draft = rank.draft = Draft(SyntheticDraft(), 128799, set(), [])
+            draft.cfg, draft.groups, draft.rows = cfg, rank.groups, [0, 0, 0]
+            out = worker.infer(dict(token_ids=prompt, max_new_tokens=12, dspark=True))
+            assert out["token_ids"] == list(range(14, 26))
+            assert committed == list(range(25))
+            assert calls[-4:] == [(False, 5), (False, 6)]*2
             assert worker.kv_stats()["active"] == 0
             assert "vllm.v1.engine.llm_engine" not in sys.modules
             print("Direct DS41 control flow passed (CPU, synthetic one-layer math)", calls, selected)

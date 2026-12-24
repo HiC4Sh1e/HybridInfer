@@ -21,6 +21,8 @@ def distributed_rank(options):
     local = int(os.environ["LOCAL_RANK"])
     rank = int(os.environ["RANK"])
     import torch_npu  # noqa: F401
+    from vllm_ascend.utils import bootstrap_custom_op_env
+    bootstrap_custom_op_env(include_vendor_lib=True)
     torch.npu.set_device(local)
     from vllm.config import set_current_vllm_config
     from vllm.config.compilation import CUDAGraphMode, CompilationConfig

@@ -24,9 +24,8 @@ def prepare(plugin, kernels, dest, profile, mx=False, kernel_dest=None):
     for directory in outputs:
         if directory.exists() or any(directory.is_relative_to(p) for p in (plugin, kernels)):
             raise ValueError("use a new directory outside both source trees")
-    if kernel_dest and (profile != "track_f" or outputs[1].is_relative_to(dest)
-                        or dest.is_relative_to(outputs[1])):
-        raise ValueError("use a separate kernel destination for track_f only")
+    if kernel_dest and (outputs[1].is_relative_to(dest) or dest.is_relative_to(outputs[1])):
+        raise ValueError("use a separate kernel destination")
     git(kernels, "cat-file", "-e", KERNELS[profile] + "^{commit}")
     if not kernel_dest and (git(kernels, "rev-parse", "HEAD") != KERNELS[profile] or git(
             kernels, "status", "--porcelain", "--", "src/dsv41_kernels")):
@@ -47,13 +46,14 @@ def prepare(plugin, kernels, dest, profile, mx=False, kernel_dest=None):
     if kernel_dest:
         git(kernels, "worktree", "add", "--detach", str(outputs[1]), KERNELS[profile])
         kernels = outputs[1]
-        patch = patches / "dsv41-kernels-track-f.patch"
+        patch = patches / ("dsv41-kernels-track-f.patch" if profile == "track_f" else "dsv41-kernels-c2.patch")
         git(kernels, "apply", "--check", str(patch))
         git(kernels, "apply", str(patch))
     report = audit(dest / "vllm_ascend", kernels / "src" / "dsv41_kernels")
     if not report["compatible"] or report["profile"] != profile:
         raise RuntimeError(f"kernel contract failed: {report}")
-    return dict(plugin=PLUGIN, kernels=KERNELS[profile], mx=mx, boundary_patch=bool(kernel_dest),
+    return dict(plugin=PLUGIN, kernels=KERNELS[profile], mx=mx, boundary_patch=bool(kernel_dest and profile == "track_f"),
+                c2_patch=bool(kernel_dest and profile == "qli_cp8"),
                 bindings=BASE_BINDINGS if profile == "track_f" else PLUGIN, **report)
 
 
@@ -63,6 +63,6 @@ if __name__ == "__main__":
     p.add_argument("kernels", type=Path)
     p.add_argument("dest", type=Path)
     p.add_argument("--profile", choices=KERNELS, default="track_f")
-    p.add_argument("--kernel-dest", type=Path, help="prepare a separate patched track_f kernel worktree")
+    p.add_argument("--kernel-dest", type=Path, help="prepare a separate kernel worktree patched for the chosen profile")
     p.add_argument("--mx", action="store_true", help="enable the optional six-row torch_npu cast fallback")
     print(json.dumps(prepare(**vars(p.parse_args())), indent=2))

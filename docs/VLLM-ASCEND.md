@@ -58,8 +58,8 @@ export VA="$PWD/../va-track" DK="$PWD/../dk-track"
 ```bash
 git clone --single-branch -b ascendc https://github.com/linfeng-yuan/ascend-dsv41-kernels.git ../dk-cp8
 git -C ../dk-cp8 checkout --detach 208b2fce96e35efc4bd0bccdf56547b6b6b9607a
-python benchmarks/prepare_vllm_ds41.py ../va-src ../dk-cp8 ../va-cp8 --profile qli_cp8 --mx
-export VA="$PWD/../va-cp8" DK="$PWD/../dk-cp8"
+python benchmarks/prepare_vllm_ds41.py ../va-src ../dk-cp8 ../va-cp8 --profile qli_cp8 --kernel-dest ../dk-cp8-run --mx
+export VA="$PWD/../va-cp8" DK="$PWD/../dk-cp8-run"
 make -C "$DK/ascendc" -j8 install
 ```
 
@@ -71,6 +71,8 @@ python -m pip install --no-deps -e "$VA"
 export PYTHONPATH="$PWD:$VA:$DK/src${PYTHONPATH:+:$PYTHONPATH}"
 python -m hybridinfer.backends.vllm_ascend.compat "$VA" "$DK"
 ```
+
+使用 `qli_cp8` 和 `--kernel-dest` 时，[C2 建图参数补丁](../patches/dsv41-kernels-c2.patch)只在副本上生效。上游 C1 长序列新增 Gather 工作区，C2 的发布内核仍只暴露 11 个重索引参数。C2 内联路径跳过前三个查询参数后只传 11 项，不将 C1 专属工作区传入。补丁还把 AscendC 的 `ui32` 视图映射到 `torch.uint32`。完成可选 AOT 构建后，运行 `python benchmarks/check_vllm_ds41_kernels.py` 逐个检查 C++ 签名和 C1/C2 编译入口。该检查不发射 NPU 内核。
 
 ## 4. 使用
 

@@ -20,14 +20,30 @@ def _layout(cfg, cache):
         if group.uses_slot_mapping == ring:
             raise ValueError("unexpected DS41 slot mapping policy")
         width = group.block_table_width(cfg, cfg.model_config.max_model_len)
-        groups.append(Group(group.block_size, width, ring))
+        groups.append(Group(group.block_size, width, ring, group.sliding_window_reach))
     return groups
 
 
-def _allocate(cfg, device, kv_bytes):
+def _copy_block(views, cache, index, source, dest):
+    """Copy only this group's components, keeping aliased groups independent."""
+    for name in cache.kv_cache_groups[index].layer_names:
+        value = views[name]
+        for tensor in (value if isinstance(value, (tuple, list)) else (value,)):
+            if tensor is None:
+                continue
+            if tensor.ndim == 0 or tensor.shape[0] % cache.num_blocks:
+                raise ValueError(f"cannot copy packed KV component for {name}")
+            width = tensor.shape[0] // cache.num_blocks
+            tensor.narrow(0, dest*width, width).copy_(tensor.narrow(0, source*width, width))
+
+
+def _allocate(cfg, device, kv_bytes, draft=None):
     from vllm.distributed.kv_transfer.kv_connector.utils import get_current_attn_backends
     from vllm.v1.attention.backends.utils import get_supported_kv_cache_layouts, resolve_kv_cache_layout
-    from vllm.v1.core.kv_cache_planning import get_global_kv_cache_groups, get_kv_cache_configs
+    from vllm.v1.core.kv_cache_planning import (
+        _pool_bytes_per_block_from_builder, get_global_kv_cache_groups,
+        get_kv_cache_config_builder, get_kv_cache_configs,
+    )
     from vllm.v1.worker.gpu.attn_utils import bind_kv_caches, init_attn_backend
     from vllm_ascend.attention.mxfp_v_scale import MXFPScalePages
     import vllm_ascend.worker.v2.attn_utils as attn
@@ -44,32 +60,76 @@ def _allocate(cfg, device, kv_bytes):
     cfg.adjust_dcp_kv_cache_interleave_size(specs)
     cache, = get_kv_cache_configs(cfg, layers, [kv_bytes], specs)
     cache.kv_cache_layout = resolved.name
-    if sum(t.size for t in cache.kv_cache_tensors) > kv_bytes:
+    # The descriptors can be views of the same allocation. Charge the physical
+    # block stride selected by the planner exactly once per global block.
+    stride = _pool_bytes_per_block_from_builder(get_kv_cache_config_builder(cfg), cfg, cache.kv_cache_groups)
+    if stride <= 0 or cache.num_blocks * stride > kv_bytes:
         raise MemoryError("planned KV tensors exceed the rank budget")
     cfg.cache_config.num_gpu_blocks = cache.num_blocks
-    groups, _, sizes = init_attn_backend(cache, cfg, device)
+    groups, _, sizes = init_attn_backend(cache, cfg, device, draft_layer_names=draft.names if draft else None)
+    if draft:
+        draft.bind(cfg, device, cache, sizes)
     layout = _layout(cfg, cache)
     flat = [item for group in groups for item in group]
-    attn.initialize_kernel_block_table_buffers(flat, 2, [g.width for g in layout])
+    builders = groups + (draft.groups if draft else [])
+    attn.initialize_kernel_block_table_buffers((item for row in builders for item in row),
+                                               2, [g.width for g in layout])
     forward = cfg.compilation_config.static_forward_context
     tensors = attn.allocate_kv_cache_main(cache, device, resolved, sizes)
     bind_kv_caches(tensors, forward, cache, cfg, flat)
-    prepare_v41_source_rope(SimpleNamespace(attn_groups=groups))
+    prepare_v41_source_rope(SimpleNamespace(attn_groups=builders))
     zeroer = AscendV2KVBlockZeroer(device, attn_groups_iter=iter(flat), kernel_block_sizes=sizes,
                                   static_forward_context=forward, num_blocks=cache.num_blocks)
     scales = MXFPScalePages(forward.values(), cache.num_blocks)
     if scales.layouts:
         zeroer = MXFPVScaleBlockZeroer(zeroer, scales)
-    pages = Pages(layout, cache.num_blocks, cfg.model_config.max_model_len, device, zeroer.zero_block_ids)
+    pages = Pages(layout, cache.num_blocks, cfg.model_config.max_model_len, device, zeroer.zero_block_ids,
+                  copy_block=lambda *args: _copy_block(tensors, cache, *args),
+                  max_step=cfg.scheduler_config.max_num_batched_tokens)
     return cache, groups, pages
 
 
 class RankTarget:
     backend = "vllm_ascend_model"
 
-    def __init__(self, model, cfg, cache, groups, pages):
+    def __init__(self, model, cfg, cache, groups, pages, draft=None, graphs=False):
         self.model, self.cfg, self.cache, self.groups, self.pages = model, cfg, cache, groups, pages
         self.lookback_depth = model.token_lookback_depth
+        self.draft = draft
+        self.graphs = {}
+        if graphs:
+            self.set_graphs(True)
+
+    def set_graphs(self, enabled):
+        from ..ascend_graph import TensorGraphs
+        self.graphs.clear()
+        if enabled:
+            self.graphs["target"] = TensorGraphs(self._head, 2)
+            if self.draft:
+                self.graphs["draft"] = TensorGraphs(self._sample, 1)
+
+    def graph_stats(self):
+        return {k: dict(captures=g.captures, replays=g.replays, eager=g.eager_calls)
+                for k, g in self.graphs.items()}
+
+    def _head(self, hidden):
+        return (self._pick(self.model.compute_logits(hidden), hidden.shape[0], hidden.device),)
+
+    def _sample(self, hidden, anchor):
+        return self.draft.chain(hidden, anchor, self._pick)
+
+    def propose(self, anchor, start):
+        if start != self.pages.committed:
+            raise RuntimeError("draft anchor is not at the committed frontier")
+        device = self.pages.device
+        ids = torch.tensor([anchor] + [self.draft.noise]*4, dtype=torch.int32, device=device)
+        positions = torch.arange(start, start+5, dtype=torch.int64, device=device)
+        return self.forward("draft", ids, positions, None, start, self.pages.slots(positions, start, 5), 5)
+
+    def commit_context(self, count):
+        from vllm.config import set_current_vllm_config
+        with set_current_vllm_config(self.cfg):
+            self.draft.commit(count)
 
     def forward(self, phase, ids, positions, history, start, slots, logits):
         from vllm.config import set_current_vllm_config
@@ -82,38 +142,48 @@ class RankTarget:
         n = ids.numel()
         lengths = np.array([start + n], dtype=np.int32)
         scheduled = np.array([n], dtype=np.int32)
-        valid = np.array([1], dtype=np.int32) if phase == "verify" else scheduled
+        drafting = phase == "draft"
+        valid = np.array([1], dtype=np.int32) if drafting or phase == "verify" else scheduled
         query = torch.tensor([0, n], dtype=torch.int32)
         q = query.to(ids.device)
-        cfg = self.cfg
+        cfg = self.draft.cfg if drafting else self.cfg
         with set_current_vllm_config(cfg):
             update_cos_sin(positions)
             state = build_attn_state(cfg, lengths, 1, scheduled, valid, self.cache)
             meta = build_attn_metadata(
-                attn_groups=self.groups, kv_cache_config=self.cache, parallel_config=cfg.parallel_config,
+                attn_groups=self.draft.groups if drafting else self.groups,
+                kv_cache_config=self.cache, parallel_config=cfg.parallel_config,
                 num_reqs=1, num_actual_reqs=1, num_tokens=n, num_input_tokens=n, num_actual_tokens=n,
                 query_start_loc_cpu=query, query_start_loc_gpu=q, max_query_len=n, positions=positions,
                 seq_lens_np=lengths, seq_lens=torch.from_numpy(lengths).to(ids.device),
                 max_seq_len=self.pages.capacity, attn_state=state,
                 is_prefilling=torch.tensor([phase == "prefill"], dtype=torch.bool),
-                block_tables=self.pages.tables, slot_mappings=slots, causal=True)
+                block_tables=self.pages.tables, slot_mappings=slots, causal=not drafting)
             mapping = build_slot_mappings_by_layer(slots, self.cache)
             with set_forward_context(meta, cfg, num_tokens=n, slot_mapping=mapping,
                                      cudagraph_runtime_mode=CUDAGraphMode.NONE, skip_compiled=True):
+                if drafting:
+                    hidden = self.draft.model(input_ids=ids, positions=positions, inputs_embeds=None)
+                    tokens, = self.graphs.get("draft", self._sample)(hidden, ids[:1])
+                    return self._read(tokens)
                 try:
                     extra = self.model.prepare_engram_inputs(ids, positions, n, lookback_token_ids=history,
                                                             query_start_loc=q, cg_mode=CUDAGraphMode.NONE)
                     output = self.model(input_ids=ids, positions=positions, lookback_token_ids=history, **extra)
                 finally:
                     self.model.retire_engram_lookups()
+                if self.draft and phase != "decode":
+                    self.draft.stage(output, positions, slots)
+                    if phase == "prefill":
+                        self.draft.commit(n)
                 if not logits:
                     return []
                 hidden = output[0] if isinstance(output, tuple) else output
-                scores = self.model.compute_logits(hidden[-logits:])
-                return self._greedy(scores, logits, ids.device)
+                tokens, = self.graphs.get("target", self._head)(hidden[-logits:])
+                return self._read(tokens)
 
     @staticmethod
-    def _greedy(scores, rows, device):
+    def _pick(scores, rows, device):
         # Some TP heads expose the gathered vocabulary only on rank 0.
         from vllm.distributed import get_tp_group
         tp = get_tp_group()
@@ -121,12 +191,22 @@ class RankTarget:
             ids = scores.argmax(-1).int()
         else:
             ids = torch.full((rows,), -1, dtype=torch.int32, device=device)
-        tokens = tp.broadcast(ids, src=0).tolist()
-        if tokens[0] < 0:
+        return tp.broadcast(ids, src=0)
+
+    @staticmethod
+    def _read(ids):
+        tokens = ids.tolist()
+        if min(tokens) < 0:
             raise RuntimeError("rank zero requires full DS41 logits")
         return tokens
 
+    @classmethod
+    def _greedy(cls, scores, rows, device):
+        return cls._read(cls._pick(scores, rows, device))
+
     def close(self):
+        self.graphs.clear()
+        self.draft = None
         # Rank lifetime belongs to the launcher, including its process groups.
         if hasattr(self.model, "close_shared_engram"):
             self.model.close_shared_engram()
@@ -134,7 +214,7 @@ class RankTarget:
         self.model = self.cfg = self.cache = self.groups = self.pages = None
 
 
-def load_target(cfg, kv_bytes):
+def load_target(cfg, kv_bytes, *, dspark=False, graphs=False):
     import torch.distributed as dist
     if not dist.is_initialized() or dist.get_backend() != "hccl" or dist.get_world_size() != 8:
         raise RuntimeError("initialize eight HCCL ranks and Ascend TP groups before loading the model")
@@ -143,7 +223,9 @@ def load_target(cfg, kv_bytes):
     from vllm.distributed import get_tensor_model_parallel_world_size
     from vllm.model_executor.model_loader import get_model
     from vllm_ascend.ascend_forward_context import set_mc2_mask, set_mc2_tokens_capacity
+    from vllm_ascend.models.deepseek_v41.compressor import DeepseekV41Compressor
     from vllm_ascend.ops.rotary_embedding import set_cos_and_sin
+    from vllm_ascend.utils import enable_custom_op
     from .compat import installed
 
     installed()
@@ -159,20 +241,31 @@ def load_target(cfg, kv_bytes):
         raise ValueError("expected DS41 TP8 B1 with device Engram and the 5-draft model configuration")
     if cfg.compilation_config.static_forward_context:
         raise ValueError("use an unused rank config, never attach to an existing model runner")
+    if not enable_custom_op() or not hasattr(torch.ops._C_ascend, "npu_hc_pre_v3"):
+        raise RuntimeError("load the matching vllm_ascend_C extension and custom_transformer operator bundle")
     device = torch.device("npu", torch.npu.current_device())
     with set_current_vllm_config(cfg):
         set_cos_and_sin(cfg, 1, 6, model.dtype, device)
         set_mc2_tokens_capacity(cfg, 1, 6)
         set_mc2_mask(cfg, device)
         network = get_model(vllm_config=cfg).eval()
-        cache, groups, pages = _allocate(cfg, device, kv_bytes)
+        from .dspark import load_draft
+        draft = load_draft(network, cfg) if dspark else None
+        cache, groups, pages = _allocate(cfg, device, kv_bytes, draft)
+        # The runner usually initializes the C2 ring launch geometry once.
+        for module in network.modules():
+            if isinstance(module, DeepseekV41Compressor) and module.ratio == 2:
+                module.prepare_ring_compressor(cfg.scheduler_config.max_num_batched_tokens, device)
     eos = model.hf_text_config.eos_token_id
-    return (RankTarget(network, cfg, cache, groups, pages), cfg.scheduler_config.max_num_batched_tokens,
+    return (RankTarget(network, cfg, cache, groups, pages, draft, graphs), cfg.scheduler_config.max_num_batched_tokens,
             [eos] if isinstance(eos, int) else (eos or ()))
 
 
 def create(config):
     """Attach to a caller-initialized TP8 rank. No engine or process group is created here."""
+    settings = {k: config.pop(k, False) for k in ("dspark", "graphs")}
+    if not all(type(value) is bool for value in settings.values()):
+        raise ValueError("dspark and graphs must be booleans")
     if set(config) != {"vllm_config", "kv_bytes"} or type(config["kv_bytes"]) is not int or config["kv_bytes"] <= 0:
         raise ValueError("provide an initialized TP8 rank's vllm_config and a positive kv_bytes per rank")
-    return DS41Single(*load_target(config["vllm_config"], config["kv_bytes"]))
+    return DS41Single(*load_target(config["vllm_config"], config["kv_bytes"], **settings))
