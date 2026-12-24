@@ -79,3 +79,19 @@ class ScaleEvidence(unittest.TestCase):
         rows = m.compare_delivery(m.events("scale-check"),"check")
         self.assertEqual(sum(r["same_schedule"] for r in rows),81)
         self.assertTrue(all(r["output_ratio"]==1 for r in rows))
+
+    def test_finish_spread_is_not_the_sum_of_idle_slot_rounds(self):
+        m = self.audit
+        data = m.events("scale")
+        rows = m.compare_delivery(data,"scale")
+        b8 = {r["case"]:r for r in rows if r["batch"]==8 and r["limit"]==32768}
+        for arm in ("stock","tuned"):
+            self.assertEqual(b8["524288"][arm+"_drained_slot_rounds"],118)
+            self.assertEqual(b8["524288"][arm+"_mean_finish_spread_rounds"],18)
+            self.assertEqual(b8["mixed"][arm+"_mean_finish_spread_ms"],0)
+        self.assertAlmostEqual(b8["524288"]["stock_mean_finish_spread_ms"],830.4696,places=4)
+        self.assertAlmostEqual(b8["524288"]["tuned_mean_finish_spread_ms"],724.3516,places=4)
+        requests = [x for x in data if x["event"]=="scale_request" and x["case"]=="524288"
+                    and x["limit"]==32768]
+        with self.assertRaisesRegex(ValueError,"invalid final round"):
+            m.compare_delivery([dict(requests[0],rounds=1),requests[1]],"invalid")

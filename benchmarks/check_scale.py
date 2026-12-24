@@ -403,9 +403,22 @@ def compare_delivery(events, experiment):
         counts = {}
         for arm in ARMS:
             obs = [p[arm] for p in pairs.values()]
-            metrics = delivery_metrics(delivery(x,j) for x in obs for j in range(batch))
+            trials = [[delivery(x,j) for j in range(batch)] for x in obs]
+            metrics = delivery_metrics(slot for trial in trials for slot in trial)
             require(metrics["itl_samples"]==len(pairs)*batch*(limit-1),"missing intervals")
-            metrics["drained_slot_rounds"] = sum(x["rounds"]*batch for x in obs)-metrics["packet_count"]
+            # Completed slots stay in the fixed graph until the last slot drains.
+            # Count wasted slot-rounds separately from the observed wall-clock tail.
+            idle = 0
+            spread_rounds, spread_ms = [], []
+            for x,trial in zip(obs,trials,strict=True):
+                rounds = [len(slot["packets"]) for slot in trial]
+                require(max(rounds)==x["rounds"]==len(x["stamps"]), "invalid final round")
+                last = [slot["packets"][-1][0] for slot in trial]
+                idle += sum(max(rounds)-r for r in rounds)
+                spread_rounds.append(max(rounds)-min(rounds))
+                spread_ms.append(max(last)-min(last))
+            metrics.update(drained_slot_rounds=idle,mean_finish_spread_rounds=mean(spread_rounds),
+                           mean_finish_spread_ms=mean(spread_ms))
             counts[arm] = metrics
             result.update({arm+"_"+k:v for k,v in metrics.items()})
         old,new = counts["stock"],counts["tuned"]
