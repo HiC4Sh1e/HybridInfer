@@ -1,5 +1,9 @@
 # HybridInfer 演进记录
 
+## 2026-12-24 · 独立的 vLLM-Ascend TP8 后端
+
+为比较同一 DS41 模型的两套执行器，新增 [vLLM V1 后端](docs/VLLM-ASCEND.md)，由 vLLM 管理单请求分块预填、DSpark 验证和 KV。工厂在加载权重前检查算子包的导入及关键字。默认适配指定的算子主干，完整 QLI-CP8 路径单独配套。记录 TTFT、TPOT、ITL 及每请求投机计数，使用存档的 TP8 输入与输出摘要进行[分阶段验证](benchmarks/DS41-VLLM.md)。原有后端配置不变。兼容性或精度不满足时关闭实例，使用原有 `ascend950` 启动方式恢复。
+
 ## 2026-12-24 · 模型与硬件组合
 
 加入 `hybridinfer.create` 和受控的后端扩展入口。按 `core`、`models` 和 `backends` 拆分公共组件、模型约束和硬件实现，旧模块名指向同一份实现。保留 tpot41 外部构建边界，选择后直接返回原生 worker。新增 [上手与移植指南](docs/BACKENDS.md)及 `batch_check` 短输出回归，便于独立验证后端和调用路径。

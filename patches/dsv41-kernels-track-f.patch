@@ -1,0 +1,48 @@
+--- a/src/dsv41_kernels/_internal/sync_contract.py
++++ b/src/dsv41_kernels/_internal/sync_contract.py
+@@ -49,4 +49,5 @@
+ MLA_ADDR_BAR = FLAG_9
+ MLA_FRONT_ARRIVE = FRONT_MLA_ARRIVE
++GROUP_NEXT_QKV = FLAG_13
+
+ W4A_DMA_EVENT = FLAG_5  # Intra-pipe notification, separate from BlockSync.
+--- a/src/dsv41_kernels/fused_layer/group_compose.py
++++ b/src/dsv41_kernels/fused_layer/group_compose.py
+@@ -12,9 +12,9 @@
+ """
+
+-from dataclasses import dataclass, replace
++from dataclasses import dataclass
+ from functools import cache
+ from typing import TYPE_CHECKING
+
+-from .._internal.sync_contract import FLAG_13, MLA_FRONT_ARRIVE, W4B_P8_SYNC
++from .._internal.sync_contract import GROUP_NEXT_QKV, MLA_FRONT_ARRIVE, W4B_P8_SYNC
+ from .spec import BackEndKind, FrontEndKind, FusedLayerSpec
+
+@@ -167,5 +167,5 @@
+     fp4 = build_fp4_moe_stage(spec)
+     w4b = build_w4b_stage(spec)
+-    w4b_tail = build_w4b_stage(replace(spec, w4b_mhc_mode=-1)) if tail_boundary_moe else None
++    w4b_tail = build_w4b_stage(spec, boundary_moe=True) if tail_boundary_moe else None
+
+     w4a_specs = w4a_tensor_specs(spec)
+@@ -496,5 +496,5 @@
+     ):
+         core = dt.int64(get_block_idx())
+-        s_next_qkv = BlockSync("all_vec_to_cube", flag_id=FLAG_13)
++        s_next_qkv = BlockSync("all_vec_to_cube", flag_id=GROUP_NEXT_QKV)
+
+         # If head_mla_only=False, prefetch Layer 0's QKV_a into L1 offset 0 once before entering the loop.
+--- a/src/dsv41_kernels/fused_layer/w4b.py
++++ b/src/dsv41_kernels/fused_layer/w4b.py
+@@ -60,7 +60,7 @@
+
+ @cache
+-def build_w4b_stage(spec: FusedLayerSpec):
++def build_w4b_stage(spec: FusedLayerSpec, *, boundary_moe: bool = False):
+     """Return FP4 Push-40 plus the R19 MegaMHC epilogue for the frozen wire layout."""
+-    mhc_mode = spec.w4b_mhc_mode
++    mhc_mode = -1 if boundary_moe else spec.w4b_mhc_mode
+     t_dim = spec.num_tokens
+     gsf_col_stride = spec.w4b_gsf_stride

@@ -1,0 +1,24 @@
+--- a/vllm_ascend/models/deepseek_v41/low_latency/attention.py
++++ b/vllm_ascend/models/deepseek_v41/low_latency/attention.py
+@@ -147,7 +147,18 @@
+     cast_fn = None
+     if packed_input is None and rows == 6:
+-        from tile_kernels.quant import per_token_cast  # type: ignore[import-not-found]
+-
+-        cast_fn = per_token_cast
++        try:
++            from tile_kernels.quant import per_token_cast as cast_fn  # type: ignore[import-not-found]
++        except ModuleNotFoundError as exc:
++            if exc.name not in {"tile_kernels", "tile_kernels.quant"}:
++                raise
++            import torch_npu
++
++            def cast_fn(x, *, fmt, num_per_channels, round_sf, use_packed_ue8m0, use_tma_aligned_col_major_sf):
++                if (x.shape != (6, 5120) or x.dtype != torch.bfloat16 or fmt != "e4m3"
++                        or num_per_channels != 32 or not (round_sf and use_packed_ue8m0 and use_tma_aligned_col_major_sf)):
++                    raise ValueError("unsupported DS41 QKV MX format")
++                q, sf = torch_npu.npu_dynamic_mx_quant(x, dst_type=torch.float8_e4m3fn, scale_alg=1)
++                scales = sf.contiguous().view(torch.uint8).reshape(6, 160).view(torch.int16)
++                return q, scales.T.contiguous().T
+     prepared = prepare_decode_qkv_buffers(
+         hidden, attn.dsa_attn.swa_cache_layer.kv_cache, swa.flat_slot_mapping, cos, sin,
