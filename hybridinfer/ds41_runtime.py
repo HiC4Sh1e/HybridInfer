@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from .ds41 import (BASE, CAPACITY, PREFILL_CHUNK, ROUNDS, SIZES, PrefixKV, capture_single,
+from .ds41 import (BASE, CAPACITY, SERVICE_CAPACITY, PREFILL_CHUNK, ROUNDS, SIZES, PrefixKV, capture_single,
                    check_prefill_chunk, digest, model_identity,
                    open_engine, set_plan, sync, validate, _ring_state, _restore_rings)
 from .ds41_batch import prepare_batch, batch_step
@@ -66,6 +66,11 @@ def batch_plan(lengths, fusion):
     if min(lengths) >= 65536:
         return "both_v11"
     return "both"
+
+
+def index_modes(lengths):
+    return tuple("v13" if 6144 <= n <= 16384 else "v11" if n >= 65536 else "tp8"
+                 for n in lengths)
 
 
 class _Graph:
@@ -181,12 +186,32 @@ class DeepSeekBatch:
         if torch.npu.current_stream(self.engine.device) != self.engine.stream:
             raise RuntimeError("must use the graph capture stream")
 
+    def _release_secondary(self):
+        slot = getattr(self.engine.journal, "paged", None)
+        if slot is not None and (slot.pool.capacity is not None or slot.pool.nested):
+            slot.vm.sync()
+            for other in slot.pool.slots[1:]:
+                other.discard()
+            slot.protected = 0
+            slot.trim(self.cache.pos)
+
     @torch.inference_mode()
     def pin(self, token_ids):
         self._check()
         self.starts = []
         self._clear_prefixes()
+        self._release_secondary()
         return self.cache.extend(token_ids)
+
+    @torch.inference_mode()
+    def unpin(self):
+        """End the current batch and recycle all pages except lane zero's base."""
+        self._check()
+        self.starts = []
+        self._clear_prefixes()
+        self.cache.invalidate()
+        self._release_secondary()
+        self.engine._restore_base_1024()
 
     @torch.inference_mode()
     def load_prefixes(self, entries):
@@ -194,27 +219,82 @@ class DeepSeekBatch:
         self._check()
         if not 0 < len(entries) <= len(self.lanes):
             raise ValueError("expected one prefix per available lane")
+        entries = [(directory, tuple(ids)) for directory, ids in entries]
+        slot = getattr(self.engine.journal, "paged", None)
+        pooled = slot is not None and (slot.pool.capacity is not None or slot.pool.nested)
+        order = list(range(len(entries)))
+        sources = {}
+        if pooled:
+            # Longest first lets unequal-length lanes share an EXACT leading
+            # prefix without giving a short request the long lane's ring state.
+            order.sort(key=lambda j: -len(entries[j][1]))
+            total = 0
+            for k,j in enumerate(order):
+                ids = entries[j][1]
+                validate(ids, self.engine.cfg.vocab_size, slot.layout.capacity)
+                if len(ids) % 2:
+                    raise ValueError("snapshot must end on an even boundary")
+                pos = BASE+len(ids)
+                total += len(slot.layout.regions(slot.layout.target(pos))[0])
+                for i in order[:k]:
+                    if entries[i][1][:len(ids)] == ids:
+                        sources[j] = i
+                        total -= len(slot.layout.prefix(pos, slot.pool.share, slot.pool.private_keys)[0])
+                        break
+            if slot.pool.capacity is not None and total > slot.pool.capacity:
+                raise MemoryError(f"KV snapshots need {total} pages, pool has {slot.pool.capacity}")
         self.starts = []
         self._clear_prefixes()
-        installed = []
-        for j, (directory, ids) in enumerate(entries):
-            ids = tuple(ids)
+        if pooled:
+            self.cache.invalidate()
+            self._release_secondary()
+        installed = [None]*len(entries)
+        for j in order:
+            directory, ids = entries[j]
             lane = self.lanes[j]
             cache = self.cache if not j else PrefixKV(
                 lane, self.cache.identity, prefill_chunk=self.cache.prefill_chunk,
                 graphs=self.cache.graphs)
-            source = next((c for c in installed if c.tokens == ids), None)
+            source = (installed[sources[j]] if j in sources else
+                      next((c for c in installed if c and c.tokens == ids), None))
             if source is None:
                 cache.load(directory, ids)
+            elif len(source.tokens) != len(ids):
+                cache.load(directory, ids, source=source)
             else:
                 source.restore()
                 copy_prefix(source.engine, lane, source.pos, pinned=True)
                 cache.pin(ids, source.anchor)
-            installed.append(cache)
+            installed[j] = cache
         self.resident = tuple(installed)
         self._pinned_tokens = tuple(c.tokens for c in installed)
         self._prefix_ids = tuple(digest(c.tokens) for c in installed)
         return list(self._prefix_ids)
+
+    def _replicate_pinned(self, prompts):
+        """Pin once on lane zero, alias its complete immutable pages on demand."""
+        bank = self.cache
+        slot = getattr(self.engine.journal, "paged", None)
+        if (slot is None or slot.pool.capacity is None or len(prompts) < 2
+                or not bank.tokens or bank.state is None
+                or not all(bank.match(ids) and (len(ids) > len(bank.tokens)
+                           or bank.anchor is not None) for ids in prompts)):
+            return ()
+        other = len(prompts)-1
+        full = slot.layout.prefix(bank.pos, slot.pool.share, slot.pool.private_keys)[0]
+        private = slot.layout.regions(slot.layout.target(bank.pos))[0] - full
+        slot.pool.check(other*len(private))
+        bank.restore()
+        installed = [bank]
+        for lane in self.lanes[1:len(prompts)]:
+            copy_prefix(self.engine, lane, bank.pos, pinned=True)
+            replica = PrefixKV(lane, bank.identity, prefill_chunk=bank.prefill_chunk, graphs=bank.graphs)
+            replica.pin(bank.tokens, bank.anchor)
+            installed.append(replica)
+        self.resident = tuple(installed)
+        self._pinned_tokens = (bank.tokens,)*len(installed)
+        self._prefix_ids = (digest(bank.tokens),)*len(installed)
+        return self.resident
 
     @torch.inference_mode()
     def capture_index_plan(self, modes):
@@ -227,6 +307,11 @@ class DeepSeekBatch:
             raise ValueError("invalid per-lane capture plan or nonempty KV")
         key = "lanes_" + "_".join(modes)
         if (b,key) not in self.graphs:
+            self.engine._restore_base_1024()
+            for lane in self.lanes[1:b]:
+                slot = getattr(lane.journal, "paged", None)
+                if slot is not None and slot.limit < BASE:
+                    copy_prefix(self.engine, lane, BASE)
             try:
                 self.graphs[b,key] = _capture(self.lanes[:b], modes, b >= 4, "both")
             finally:
@@ -239,17 +324,54 @@ class DeepSeekBatch:
         self._check()
         slot = getattr(self.engine.journal, "paged", None)
         if slot is not None:
-            return dict(mode="paged", **slot.pool.stats())
+            return dict(mode="pool" if slot.pool.capacity is not None else "paged", **slot.pool.stats())
         size = sum(l.journal.bank.nbytes for l in self.lanes)
         return dict(mode="contiguous", physical_bytes=size, dense_bytes=size)
+
+    def _admit_paged(self, prompts, handles, horizon):
+        """Reject oversized resident batches before prefill or any write.
+
+        Reclaim stale decode tails only on pressure. Keep pinned prefixes in
+        slots outside the current batch. Extra lookahead is checked separately.
+        """
+        slot = getattr(self.engine.journal, "paged", None)
+        banks = getattr(self, "resident", ())
+        if slot is None or slot.pool.capacity is None or not banks or len(prompts) > len(banks):
+            return
+        if handles is None and any(not b.match(p) for b,p in zip(banks, prompts)):
+            return
+        pool = slot.pool
+        need = 0
+        for b,p in zip(banks, prompts):
+            end = (b.pos if handles is not None else BASE)+len(p)+horizon
+            need += b.engine.journal.paged.demand(b.pos, end)
+        if need > len(pool.free):
+            pool.vm.sync()
+            for b in banks:
+                b.engine.journal.paged.trim(b.pos)
+            need = sum(b.engine.journal.paged.demand(
+                b.pos, (b.pos if handles is not None else BASE)+len(p)+horizon)
+                for b,p in zip(banks, prompts))
+        pool.check(need)
 
     def _reserve_decode(self, size, extra):
         if not hasattr(self.engine.journal, "paged"):
             return
-        for lane, start in zip(self.lanes[:size], self.starts[:size]):
-            slot = getattr(lane.journal, "paged", None)
-            if slot is not None:
-                slot.writable(start[0], start[0] + extra)
+        return self._cover([start[0] for start in self.starts[:size]], extra)
+
+    def _cover(self, cursors, extra):
+        slots = [lane.journal.paged for lane in self.lanes[:len(cursors)]]
+        pool = slots[0].pool
+        ends = [min(self.engine.stop_pos, pos+extra) for pos in cursors]
+        needed = sum(s.demand(pos, end) for s,pos,end in zip(slots, cursors, ends))
+        pool.check(needed)
+        # All lanes share one stream. Drain it once before mapping the batch.
+        if needed:
+            pool.vm.sync()
+        for s,pos,end in zip(slots, cursors, ends):
+            s.writable(pos, end, synchronized=bool(needed))
+        # The next check is needed only after this many worst-case graph writes.
+        return min((s.limit-pos)//ROUNDS for s,pos in zip(slots, cursors))
 
     @torch.inference_mode()
     def prepare(self, prompts, *, reference=None, prefill_mode=None):
@@ -291,6 +413,9 @@ class DeepSeekBatch:
             # A miss may overwrite a secondary lane through copy_prefix.
             self._clear_prefixes()
             banks = ()
+        if not banks:
+            self._release_secondary()
+            banks = self._replicate_pinned(prompts)
         # A fresh object gives each iterator ownership even if another prepare
         # or pin later reuses the identical prefix and positions.
         self.starts = pending = []
@@ -349,8 +474,17 @@ class DeepSeekBatch:
             raise RuntimeError("prefix bank changed, prepare the batch again")
         if mode == "auto":
             if b > 1:
-                mode = self.batch_mode if self.fusion == "none" else batch_plan(
-                    [s[0] - BASE for s in self.starts[:b]], self.fusion)
+                lengths = [s[0] - BASE for s in self.starts[:b]]
+                mode = self.batch_mode if self.fusion == "none" else batch_plan(lengths, self.fusion)
+                if self.fusion == "adaptive" and mode == "both":
+                    key = "lanes_" + "_".join(index_modes(lengths))
+                    if (b, key) in self.graphs:
+                        mode = key
+                    elif ((b, "both_v11") in self.graphs and 65536 <= max(lengths) <= 524288
+                          and all(6144 <= n <= 16384 or n >= 65536 for n in lengths)):
+                        # The mixed 6K-16K / 64K-512K control reused this graph
+                        # without additional captures. Keep other mixes on TP8.
+                        mode = "both_v11"
             else:
                 mode = single_plan(self.starts[0][0] - BASE,
                                    {m for size, m in self.graphs if size == 1})
@@ -389,9 +523,11 @@ class DeepSeekBatch:
         return np.stack(packets), (last - start) * 1000, latency
 
     @torch.inference_mode()
-    def infer(self, request, *, observer=None):
+    def infer(self, request, *, observer=None, ignore_eos=False, decode_window=0):
         """Collective greedy generation. Clip each row at its own EOS and limit."""
         self._check()
+        if type(decode_window) is not int or decode_window < 0:
+            raise ValueError("invalid decode window")
         handles = request.get("prefix_ids")
         if ("suffix_ids" in request) != (handles is not None) or (
                 handles is not None and "token_ids" in request):
@@ -412,6 +548,8 @@ class DeepSeekBatch:
             reserve = (limit + 4 if len(prompts) == 1 else ROUNDS * (limit - 1)) if limit > 1 else 0
             pinned = len(self.resident[j].tokens) if handles is not None else 0
             validate(p, e.cfg.vocab_size, e.journal.cap, reserve + pinned)
+        horizon = min(reserve, decode_window or limit+4)
+        self._admit_paged(prompts, handles, horizon)
         if observer is None and handles is None:
             hits = self.prepare(prompts, prefill_mode=request.get("prefill_mode"))
         else:
@@ -419,7 +557,10 @@ class DeepSeekBatch:
             for p in self.prepare_chunks(prompts, prefill_mode=request.get("prefill_mode"),
                                          observer=observer, prefix_ids=handles):
                 hits[p.slot] = p.cache_hits
-        self._reserve_decode(len(prompts), reserve)
+        # Reserve one output plus the final speculative packet, not six
+        # full outputs per lane. Early finishers can still advance in a graph.
+        # Recheck only at a safe boundary, before any unmapped graph access.
+        coverage = self._reserve_decode(len(prompts), horizon)
         graph = self.reset(mode=request.get("plan", "auto"))
         output = [[] for _ in prompts]
         done = [False] * len(prompts)
@@ -428,7 +569,7 @@ class DeepSeekBatch:
             for t in tokens:
                 if done[j]:
                     break
-                if t == e.eos_id:
+                if not ignore_eos and t == e.eos_id:
                     done[j] = True
                     break
                 output[j].append(int(t))
@@ -451,6 +592,14 @@ class DeepSeekBatch:
                     break
                 if max(cursors) + (pending + 1) * ROUNDS > e.stop_pos:
                     raise RuntimeError("insufficient space for speculative round")
+                if coverage is not None and launched >= coverage:
+                    try:
+                        coverage = step + self._cover(cursors, max(2048, pending*ROUNDS+ROUNDS))
+                    except MemoryError:
+                        torch.npu.synchronize()
+                        raise
+                    if launched >= coverage:
+                        raise RuntimeError("KV lookahead is too short")
                 graph.enqueue(launched)
                 launched += 1
             if step == launched:
@@ -484,6 +633,7 @@ class DeepSeekBatch:
             self.cache = None
 
 
+@torch.inference_mode()
 def create(config):
     """Run inside each initialized HCCL worker on the matching device."""
     path = config["model_dir"]
@@ -496,20 +646,39 @@ def create(config):
     if use_graph and chunk != 128:
         raise ValueError("serving requires prefill_chunk=128 for graph prefill; "
                          "smaller graph widths are for offline diagnostics only")
-    mode = config.get("kv_mode", "contiguous")
-    if mode not in ("contiguous", "paged"):
-        raise ValueError("kv_mode must be contiguous or paged")
-    if mode == "paged":
+    mode = config.get("kv_mode", "pool")
+    if mode not in ("contiguous", "paged", "pool"):
+        raise ValueError("kv_mode must be pool, contiguous or paged")
+    slots = config.get("max_slots", 8)
+    if type(slots) is not int or slots not in SIZES:
+        raise ValueError("max_slots must be 1, 2, 4 or 8")
+    sizes = config.get("batch_sizes", tuple(b for b in SIZES if b <= slots))
+    if not sizes or any(type(b) is not int or b not in SIZES or b > slots for b in sizes):
+        raise ValueError("invalid batch_sizes for max_slots")
+    rate = config.get("prefix_hit_rate", 0.95)
+    if type(rate) not in (float, int) or not 0 <= rate <= 1:
+        raise ValueError("prefix_hit_rate must be a fraction in [0, 1]")
+    if mode != "contiguous":
         from .ds41_pages import attach, check_page_mib
-        check_page_mib(config.get("page_mib", 2))
-        if type(config.get("share_pages", True)) is not bool:
-            raise ValueError("share_pages must be boolean")
-    e = open_engine(path, config.get("max_seq_len", CAPACITY))
+        page = check_page_mib(config.get("page_mib", 16 if mode == "pool" else 2))
+        for flag in ("share_pages", "private_keys"):
+            if type(config.get(flag, False)) is not bool:
+                raise ValueError(f"{flag} must be boolean")
+    capacity = config.get("max_seq_len", SERVICE_CAPACITY if mode == "pool" else CAPACITY)
+    profiles = config.get("mixed_profiles", ())
+    if not isinstance(profiles, (tuple, list)) or any(
+            not isinstance(ns, (tuple, list)) or len(ns) == 1 or len(ns) not in sizes
+            or any(type(n) is not int or not 0 < n <= capacity-BASE-8 for n in ns)
+            for ns in profiles):
+        raise ValueError("invalid mixed_profiles for the captured batch sizes")
+    e = open_engine(path, capacity)
     pool = None
     try:
-        if mode == "paged":
+        if mode != "contiguous":
             from .ds41 import _capture
-            pool = attach(e, page_mib=config.get("page_mib", 2), share=config.get("share_pages", True))
+            pool = attach(e, page_mib=page, share=config.get("share_pages", True),
+                          max_slots=slots if mode == "pool" else None,
+                          prefix_hit_rate=rate, private_keys=config.get("private_keys", False))
             set_plan(e, "tp8")
             e.npu_graph = _capture(e)
         native = (hasattr(e.normal_attn.lib, "ag_run_normal_tiles") and
@@ -524,11 +693,17 @@ def create(config):
         from .ds41_prefill_graph import PrefillGraphs
         cache = PrefixKV(e, model_identity(path), prefill_chunk=chunk,
                          graphs=PrefillGraphs(e) if use_graph else None)
-        return DeepSeekBatch(e, cache, singles,
-                             config.get("batch_sizes", SIZES), batch_mode,
-                             shared_embed=config.get("shared_embed"),
-                             fusion=config.get("fusion", default_fusion),
-                             batch_prefill=prefill_mode)
+        fusion = config.get("fusion", default_fusion)
+        if profiles and fusion != "adaptive":
+            raise ValueError("mixed_profiles require adaptive fusion")
+        worker = DeepSeekBatch(e, cache, singles, sizes, batch_mode,
+                               shared_embed=config.get("shared_embed"), fusion=fusion,
+                               batch_prefill=prefill_mode)
+        for lengths in profiles:
+            worker.capture_index_plan(index_modes(lengths))
+        if mode == "pool":
+            worker.unpin()
+        return worker
     except Exception:
         if pool is not None:
             pool.close()

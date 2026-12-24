@@ -14,7 +14,8 @@ import torch
 import torch.distributed as dist
 
 
-CAPACITY = 526336
+CAPACITY = 526336  # Legacy benchmarks keep their original stride and memory footprint.
+SERVICE_CAPACITY = 1 << 20
 BASE = 1024
 ROUNDS = 6
 SIZES = (1, 2, 4, 8)
@@ -168,7 +169,7 @@ class PrefixKV:
             tmp.replace(ready)
         sync()
 
-    def load(self, directory, ids, *, legacy=False):
+    def load(self, directory, ids, *, legacy=False, source=None):
         """Load trusted local snapshots only. Reject a mismatch before writes."""
         root = Path(directory)
         e = self.engine
@@ -192,12 +193,20 @@ class PrefixKV:
         for name, value in {**_ring_state(e), **dst}.items():
             if state[name].shape != value.shape or state[name].dtype != value.dtype:
                 raise ValueError("KV shape or dtype mismatch")
-        self.invalidate()
         pages = getattr(e.journal, "paged", None)
-        if pages is not None:
-            pages.replace(pos)
-        for name, value in dst.items():
-            value.copy_(state[name])
+        if source is not None and (pages is None or legacy or source.state is None
+                or self.identity != source.identity or source.tokens[:len(ids)] != tuple(ids)):
+            raise ValueError("shared snapshot requires identical leading tokens")
+        self.invalidate()
+        if source is not None:
+            # Causal bank rows match. The shorter prefix needs its OWN window,
+            # history, draft rings and anchor from its validated snapshot.
+            pages.share_from(source.engine.journal.paged, pos)
+        else:
+            if pages is not None:
+                pages.replace(pos)
+            for name, value in dst.items():
+                value.copy_(state[name])
         _restore_rings(e, state, pos)
         self.pin(ids, None if anchor is None else anchor.to(e.device))
 
@@ -287,7 +296,7 @@ class PrefixKV:
 def open_engine(model_dir, capacity=CAPACITY):
     if not dist.is_initialized() or dist.get_world_size() != 8 or dist.get_backend() != "hccl":
         raise RuntimeError("initialize eight HCCL ranks first")
-    if not 17920 <= capacity <= CAPACITY or capacity % 2048 and capacity != 17920:
+    if not 17920 <= capacity <= SERVICE_CAPACITY or capacity % 2048 and capacity != 17920:
         raise ValueError("unsupported KV capacity")
     from engine import TPOTEngine
     from engine.megamla import validate_config

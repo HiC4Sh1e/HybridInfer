@@ -168,6 +168,55 @@ class TestPrefix(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stale prefix"):
             w.infer(request)
 
+    def test_mixed_dispatch_only_if_captured(self):
+        w = self._chunk_worker(2)
+        w.starts = [(BASE+6144, None, {}, []), (BASE+524288, None, {}, [])]
+        w.prepared_generation = w.cache.generation
+        with patch("hybridinfer.ds41_runtime._restore_rings"):
+            self.assertIs(w.reset(),w.graphs[2,"both"])
+            w.graphs[2,"both_v11"] = object()
+            self.assertIs(w.reset(),w.graphs[2,"both_v11"])
+            w.starts[1] = (BASE+524289, None, {}, [])
+            self.assertIs(w.reset(),w.graphs[2,"both"])
+            w.starts[1] = (BASE+524288, None, {}, [])
+            w.graphs[2,"lanes_v13_v11"] = object()
+            self.assertIs(w.reset(),w.graphs[2,"lanes_v13_v11"])
+            w.starts[0] = (BASE+33000, None, {}, [])
+            self.assertIs(w.reset(),w.graphs[2,"both"])
+
+    def test_lookahead_is_mapped_before_launch_even_with_divergent_acceptance(self):
+        w = self._chunk_worker(2)
+        w.resident = ()
+        e = w.engine
+        e.stop_pos = 131064
+        e.journal.cap = e.stop_pos+8
+        begin = BASE+2
+        w.starts = [(begin, torch.tensor(1), {}, [])]*2
+        w.prepare = lambda prompts, prefill_mode: [0,0]
+        coverage, positions, packets = [], [begin,begin], {}
+        def reserve(cursors, extra):
+            coverage.append([p+extra for p in cursors])
+            return extra//6
+        w._cover = reserve
+        e.journal.paged = NS(pool=NS(capacity=None))
+        def enqueue(i):
+            packet = np.zeros((2,10),dtype=np.int64)
+            for j,keep in enumerate((1,6)):
+                self.assertLessEqual(positions[j]+6,coverage[-1][j])
+                positions[j] += keep
+                packet[j].view("<i4")[:3] = [positions[j],keep,keep-1]
+                packet[j,4:] = [127]*6
+            packets[i] = packet
+        w.reset = lambda mode: NS(enqueue=enqueue,read=packets.pop)
+        request = dict(token_ids=[[1,2],[3,4]], max_new_tokens=2049)
+        result = w.infer(request,ignore_eos=True,decode_window=128)
+        self.assertEqual([len(row) for row in result["token_ids"]],[2049]*2)
+        self.assertFalse(packets)
+        self.assertGreater(len(coverage),3)
+        positions[:] = [begin,begin]
+        self.assertEqual(w.infer(request)["token_ids"],[[1],[1]])
+        self.assertFalse(packets)
+
     def test_graph_chunk_selection(self):
         from hybridinfer.ds41_runtime import create
         for width in (0, -1, 32, 63, 64, 256, 128.0, True):
@@ -222,12 +271,18 @@ class TestPrefix(unittest.TestCase):
     @patch("hybridinfer.ds41_runtime.capture_single")
     @patch("hybridinfer.ds41_runtime.model_identity", return_value="test")
     @patch("hybridinfer.ds41_runtime.open_engine")
-    def test_optimized_factory(self, open_engine, identity, capture, worker):
+    @patch("hybridinfer.ds41_pages.attach")
+    @patch("hybridinfer.ds41._capture")
+    @patch("hybridinfer.ds41_runtime.set_plan")
+    def test_optimized_factory(self, plan, single, attach, open_engine, identity, capture, worker):
         from hybridinfer.ds41_runtime import create
         e = open_engine.return_value
         e.normal_attn.lib = NS(ag_run_normal_tiles=True)
         e.target_moe.lib = NS(project_ffn_tp8_batch_bf16=True)
         create(dict(model_dir="fake"))
+        open_engine.assert_called_once_with("fake", 1 << 20)
+        attach.assert_called_once_with(e, page_mib=16, share=True, max_slots=8,
+                                       prefix_hit_rate=0.95, private_keys=False)
         self.assertEqual(capture.call_args.kwargs["variants"], ("v11", "v14"))
         self.assertEqual(worker.call_args.kwargs["fusion"], "adaptive")
         self.assertEqual(worker.call_args.kwargs["batch_prefill"], "serial")
@@ -337,7 +392,8 @@ class TestPrefix(unittest.TestCase):
         worker.starts = [(BASE+n, None, {}, []) for n in (6144, 16384, 65536, 131072)]
         self.assertEqual(worker.reset(2), ("v13", False, "both"))
         self.assertEqual(worker.reset(2, "tp8"), ("tp8", False, "none"))
-        self.assertEqual(worker.reset(4), ("tp8", True, "both"))
+        self.assertEqual(worker.reset(4), ("v11", True, "both"))
+        self.assertEqual(worker.reset(4, "both"), ("tp8", True, "both"))
         worker.starts.reverse()
         self.assertEqual(worker.reset(2), ("v11", False, "both"))
         self.assertEqual(capture.call_count, 8)

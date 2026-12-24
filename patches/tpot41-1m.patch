@@ -1,0 +1,25 @@
+--- a/csrc/attn_indexed.asc
++++ b/csrc/attn_indexed.asc
+@@ -13,6 +13,6 @@
+ #include "acl/acl.h"
+ // Header, per-block metadata, then alignment padding. One stride per query.
+-constexpr unsigned kIndexedMetaStride = 66560u;
+-static_assert(kIndexedMetaStride >= 448u + (526336u + 7u) / 8u);
++constexpr unsigned kIndexedMetaStride = 132096u;
++static_assert(kIndexedMetaStride >= 448u + (1048576u + 7u) / 8u);
+ #include "c_api/asc_simd.h"
+ // BF16-wire Ping-Pong MTE AllReduce + Split-N WO_B Overlap primitives for Ascend 950DT.
+--- a/engine/ops_attn.py
++++ b/engine/ops_attn.py
+@@ -304,7 +304,8 @@
+         shared_codes = torch.empty((6, max_codes_pad), device=dev, dtype=torch.int32)
+         shared_hist_gm = torch.empty((6, 10, 544), device=dev, dtype=torch.int32)
+-        if max_seq > 526336:
+-            raise ValueError("indexed attention supports at most 512K + 2048 positions")
+-        if not hasattr(self.lib, "indexed_meta_stride") or self.lib.indexed_meta_stride() != 66560:
++        if max_seq > 1048576:
++            raise ValueError("indexed attention supports at most 1M positions")
++        stride = getattr(self.lib, "indexed_meta_stride", lambda: 0)()
++        if stride != 132096 and not (stride == 66560 and max_seq <= 526336):
+             raise RuntimeError("incompatible indexed metadata stride, rebuild with bash csrc/build.sh")
+         shared_meta_gm = torch.empty((6, self.lib.indexed_meta_stride()), device=dev, dtype=torch.int32)

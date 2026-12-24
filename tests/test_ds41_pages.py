@@ -59,6 +59,139 @@ class Pages(unittest.TestCase):
         self.pool.close()
         self.assertFalse(self.vm.live or self.vm.mapped or self.vm.reservations)
 
+    def test_service_budget_counts_complete_pages_only(self):
+        cap, page = 1 << 20, 16 << 20
+        fields = []
+        offset = 0
+        for r in (2,2,2,1):
+            for width in (1024,256):
+                fields.append(Field(offset,width,r))
+                offset = fields[-1].end(cap)
+        layout = Layout(cap,offset,page,tuple(fields))
+        self.assertEqual(layout.reservation, 200*page)
+        self.assertEqual(layout.budget(8,0.95), 298)
+        self.assertEqual(layout.budget(8,0.95,private_keys=True), 550)
+        self.assertEqual(layout.budget(8,0.95,share=False), 1600)
+        self.assertEqual(layout.budget(8,0), 1600)
+        self.assertEqual(layout.budget(1,0.95), 200)
+        self.assertEqual(layout.budget(8,1), 256)
+        self.assertEqual(layout.target(cap-8), cap)
+
+    def test_fixed_slots_recycle_without_physical_calls(self):
+        self.pool.preallocate(2, .9)
+        total = self.pool.capacity
+        self.assertEqual(len(self.vm.reservations), 2)
+        self.assertEqual(len(self.vm.live), total)
+        self.assertFalse(self.vm.mapped)
+        a,b = [self.pool.new(1024) for _ in range(2)]
+        with self.assertRaisesRegex(ValueError,"max_slots"):
+            self.pool.new(1024)
+        with patch.object(self.vm,"alloc",side_effect=AssertionError), patch.object(
+                self.vm,"free",side_effect=AssertionError):
+            a.ensure(32768)
+            initial = self.pool.stats()
+            with self.assertRaisesRegex(MemoryError,"exhausted"):
+                b.ensure(32768)
+            self.assertEqual(initial, self.pool.stats())
+            b.share_from(a, 31300)
+            b.ensure(32768)
+            self.assertGreater(self.pool.stats()["aliases"],0)
+            before = self.pool.stats()
+            with self.assertRaisesRegex(MemoryError,"exhausted"):
+                b.writable(0,32768)
+            self.assertEqual(before,self.pool.stats())
+            b.discard()
+            a.trim(1024)
+            b.ensure(32768)
+        after = self.pool.stats()
+        self.assertEqual(after["alloc_calls"],total)
+        self.assertEqual(after["reserved_bytes"],total*self.layout.page)
+        self.assertEqual(after["physical_pages"]+after["free_pages"],total)
+
+    def test_nested_snapshots_validate_tokens_and_keep_the_short_ring(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from hybridinfer.ds41 import BASE, PrefixKV
+        from hybridinfer.ds41_runtime import DeepSeekBatch
+
+        self.pool.preallocate(2, .95)
+        def lane():
+            slot = self.pool.new(BASE)
+            attn = NS(layer=2,r=1,produce=True,kv=slot.bank[:16384].view(1,-1,1),
+                      keys=slot.bank[16384:].view(1,-1,1),tail=None)
+            journal = NS(paged=slot,bank=slot.bank,cap=32768,rings=torch.zeros(2))
+            return NS(journal=journal,rank=0,device="cpu",stop_pos=32760,cfg=NS(vocab_size=42),
+                      model=NS(layers=[NS(attn=attn)],shared={},hash=NS(history=torch.zeros(3))),
+                      draft=NS(stages=[]))
+        w = DeepSeekBatch.__new__(DeepSeekBatch)
+        w._check = lambda: None
+        w.lanes = [lane(),lane()]
+        w.engine = e = w.lanes[0]
+        w.cache = PrefixKV(e,"model")
+        entries = []
+        with TemporaryDirectory() as tmp, patch("hybridinfer.ds41.sync"):
+            for n in (8000,16000):
+                e.model.position = BASE+n
+                e.journal.rings.fill_(n)
+                ids = [4]*n
+                w.cache.pin(ids,torch.tensor([[1]]))
+                path = Path(tmp)/str(n)
+                w.cache.store(path)
+                entries.append((path,ids))
+            ids = w.load_prefixes(entries)
+            self.assertEqual([len(b.tokens) for b in w.resident],[8000,16000])
+            self.assertEqual([b.engine.journal.rings[0] for b in w.resident],[8000,16000])
+            self.assertGreater(w.kv_stats()["aliases"],0)
+            before = w.kv_stats()
+            with self.assertRaisesRegex(MemoryError,"snapshots"):
+                w.load_prefixes([(None,[4]*30000),(None,[5]*30000)])
+            self.assertEqual(tuple(ids),w._prefix_ids)
+            self.assertEqual(w.kv_stats(),before)
+            with self.assertRaisesRegex(ValueError,"identical leading tokens"):
+                w.resident[1].load(*entries[1],source=w.resident[0])
+
+    def test_partial_oom_and_map_failure_return_handles(self):
+        with self.assertRaisesRegex(MemoryError,"only 1 available"):
+            self.pool.preallocate(2,.95,available=1)
+        self.assertFalse(self.vm.live or self.vm.reservations)
+        alloc = self.vm.alloc
+        def fail(size):
+            if len(self.vm.live) == 3:
+                raise RuntimeError("driver OOM")
+            return alloc(size)
+        with patch.object(self.vm,"alloc",side_effect=fail), self.assertRaises(MemoryError):
+            self.pool.preallocate(2,.95)
+        self.assertFalse(self.vm.live or self.vm.reservations)
+        self.pool = PagePool(self.layout,self.vm)
+        self.pool.preallocate(2,.95)
+        with patch.object(self.vm,"map",side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            self.pool.new(1024)
+        self.assertEqual(len(self.pool.free),self.pool.capacity)
+
+    def test_peer_oom_rolls_back_local_success(self):
+        from hybridinfer.ds41_pages import reserve_collective
+        with patch.object(torch,"npu",NS(mem_get_info=lambda: (1<<30,1<<30)),create=True), patch(
+                "torch.distributed.all_reduce",side_effect=lambda t: t.fill_(1)):
+            with self.assertRaisesRegex(MemoryError,"peer rank"):
+                reserve_collective(self.pool,"cpu",2,.95)
+        self.assertFalse(self.vm.live or self.vm.reservations)
+
+    def test_nested_prefix_and_private_index_pages(self):
+        self.pool.private_keys = True
+        self.pool.preallocate(2,.95)
+        a,b = self.pool.new(32768),self.pool.new(1024)
+        a.bank.fill_(3)
+        b.share_from(a,16384)
+        self.assertEqual(self.pool.stats()["aliases"],8)
+        self.assertEqual(b.bank[16384:32768].float().sum(),3*16384)
+        self.assertEqual(self.pool.stats()["edge_copy_bytes"],32768)
+        b.writable(16384,20000)
+        self.assertEqual(self.pool.stats()["aliases"],8)
+        previous = self.pool.stats()
+        b.share_from(a,16384)
+        self.assertEqual(previous["maps"],self.pool.maps)
+        self.assertEqual(previous["aliases"],self.pool.stats()["aliases"])
+
     def test_no_page_activity_on_reserved_decode(self):
         s = self.pool.new(1024)
         s.writable(1024, 16384)
@@ -143,7 +276,10 @@ class Pages(unittest.TestCase):
 
     @patch("hybridinfer.ds41_runtime.open_engine")
     def test_invalid_choices_fail_before_weight_load(self, load):
-        for config in [dict(kv_mode="unknown"), dict(kv_mode="paged", page_mib=3),
+        for config in [dict(kv_mode="unknown"), dict(prefix_hit_rate=float("nan")),
+                       dict(prefix_hit_rate=-.01),dict(prefix_hit_rate=95),dict(prefix_hit_rate=True),
+                       dict(max_slots=0),dict(max_slots=16),dict(max_slots=True),dict(private_keys=1),
+                       dict(max_slots=2,batch_sizes=[1,2,4]),dict(mixed_profiles=[[2,4,8]]), dict(kv_mode="paged", page_mib=3),
                        dict(kv_mode="paged", share_pages="no"),
                        dict(kv_mode="paged", page_mib=True)]:
             with self.assertRaises(ValueError):

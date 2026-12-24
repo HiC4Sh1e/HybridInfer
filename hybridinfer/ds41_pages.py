@@ -6,6 +6,7 @@ Only immutable complete pages of an explicitly pinned prefix can have aliases.
 """
 from dataclasses import dataclass
 from functools import lru_cache
+from time import perf_counter
 
 
 @dataclass(frozen=True)
@@ -79,18 +80,101 @@ class Layout:
                     edges.append((hi*p, b))
         return frozenset(live), frozenset(full), tuple(edges)
 
+    def target(self, end):
+        if not 0 <= end <= self.capacity:
+            raise ValueError("page request exceeds capacity")
+        return min(self.capacity, ((end+2047)//2048 + 1)*2048)
+
+    @lru_cache(maxsize=256)
+    def prefix(self, position, share, private_keys):
+        """KV and index fields alternate. Replicate keys only if explicitly requested."""
+        _, full, edges = self.regions(position)
+        if not share:
+            return frozenset(), tuple((f.start, f.end(position)) for f in self.fields)
+        if not private_keys:
+            return full, edges
+        # Add full private key spans to the already private partial pages.
+        keys = set()
+        for f in self.fields[1::2]:
+            keys.update(range((f.start+self.page-1)//self.page, f.end(position)//self.page))
+        return full-keys, edges + tuple((i*self.page, (i+1)*self.page) for i in sorted(keys))
+
+    def budget(self, slots, rate, share=True, private_keys=False):
+        from .ds41 import BASE
+        if type(slots) is not int or not 1 <= slots <= 8:
+            raise ValueError("max_slots must be between 1 and 8")
+        if type(rate) not in (float, int) or not 0 <= rate <= 1:
+            raise ValueError("prefix_hit_rate must be a fraction in [0, 1]")
+        pos = BASE + int((self.capacity-BASE-8)*rate)//2*2 if rate else 0
+        common = len(self.prefix(pos, share, private_keys)[0])
+        total = self.reservation//self.page
+        return common + slots*(total-common)
+
 
 class PagePool:
-    def __init__(self, layout, vm, *, share=True):
+    def __init__(self, layout, vm, *, share=True, private_keys=False):
         if layout.page % vm.granularity:
             raise ValueError("KV page not aligned to device granularity")
         self.layout, self.vm, self.share = layout, vm, share
+        self.private_keys = private_keys
+        self.nested = False
+        self.capacity = None
+        self.free = []
+        self.unbound = []
+        self.alloc_calls = self.free_calls = 0
+        self.alloc_ms = self.map_ms = 0.
         self.refs = {}
         self.slots = []
         self.maps = self.unmaps = self.copies = self.high_water = 0
 
+    def _alloc(self):
+        start = perf_counter()
+        page = self.vm.alloc(self.layout.page)
+        self.alloc_ms += (perf_counter()-start)*1000
+        self.alloc_calls += 1
+        return page
+
+    def preallocate(self, slots, rate, available=None):
+        """Reserve the full VA per slot, and separately acquire unbound HBM handles."""
+        if self.slots or self.capacity is not None:
+            raise RuntimeError("pool already initialized")
+        count = self.layout.budget(slots, rate, self.share, self.private_keys)
+        size = count*self.layout.page
+        if available is not None and available < size:
+            raise MemoryError(f"KV pool needs {size} bytes per rank, only {available} available")
+        self.capacity = count
+        try:
+            for _ in range(slots):
+                self.unbound.append(Slot(self))
+            for _ in range(count):
+                self.free.append(self._alloc())
+        except Exception as exc:
+            self.close()
+            raise MemoryError(f"could not reserve {slots} KV slots and {count} pages ({size} bytes)") from exc
+
+    def check(self, needed):
+        if self.capacity is not None and needed > len(self.free):
+            raise MemoryError(f"KV pool exhausted: need {needed} additional pages, "
+                              f"{len(self.free)} free of {self.capacity}. "
+                              "Reduce batch/output or lower prefix_hit_rate at startup.")
+
+    def take(self):
+        if self.capacity is None:
+            return self._alloc()
+        self.check(1)
+        return self.free.pop()
+
+    def recycle(self, page):
+        if self.capacity is None:
+            self.vm.free(page)
+            self.free_calls += 1
+        else:
+            self.free.append(page)
+
     def new(self, position):
-        slot = Slot(self)
+        if self.capacity is not None and not self.unbound:
+            raise ValueError("max_slots exceeded")
+        slot = Slot(self) if self.capacity is None else self.unbound.pop()
         try:
             slot.ensure(position)
             slot.bank = self.vm.tensor(slot.address, self.layout.size)
@@ -104,7 +188,15 @@ class PagePool:
         mapped = sum(len(s.pages) for s in self.slots)
         if mapped != sum(self.refs.values()):
             raise RuntimeError("KV physical page reference mismatch")
-        return dict(page_bytes=self.layout.page, physical_pages=len(self.refs),
+        held = len(self.refs)+len(self.free)
+        if held != self.alloc_calls-self.free_calls:
+            raise RuntimeError("KV handle accounting mismatch")
+        return dict(pool_pages=self.capacity, free_pages=len(self.free),
+                    reserved_bytes=held*self.layout.page,
+                    virtual_bytes=(len(self.slots)+len(self.unbound))*self.layout.reservation,
+                    alloc_calls=self.alloc_calls, free_calls=self.free_calls,
+                    alloc_ms=self.alloc_ms, map_ms=self.map_ms,
+                    page_bytes=self.layout.page, physical_pages=len(self.refs),
                     mapped_pages=mapped, aliases=mapped-len(self.refs),
                     physical_bytes=len(self.refs)*self.layout.page,
                     dense_bytes=len(self.slots)*self.layout.size,
@@ -116,6 +208,11 @@ class PagePool:
         for s in self.slots:
             s.close()
         self.slots.clear()
+        while self.unbound:
+            self.unbound.pop().close()
+        while self.free:
+            self.vm.free(self.free.pop())
+            self.free_calls += 1
         if self.refs:
             raise RuntimeError("orphaned physical KV pages")
 
@@ -135,12 +232,14 @@ class Slot:
     def _map(self, index, handle=None):
         private = handle is None
         if private:
-            handle = self.vm.alloc(self.layout.page)
+            handle = self.pool.take()
         try:
+            start = perf_counter()
             self.vm.map(self._address(index), self.layout.page, handle)
+            self.pool.map_ms += (perf_counter()-start)*1000
         except Exception:
             if private:
-                self.vm.free(handle)
+                self.pool.recycle(handle)
             raise
         refs = self.pool.refs
         self.pages[index] = handle
@@ -156,10 +255,10 @@ class Slot:
         refs = self.pool.refs
         refs[h] -= 1
         if not refs[h]:
-            self.vm.free(h)
+            self.pool.recycle(h)
             del refs[h]
 
-    def ensure(self, end):
+    def ensure(self, end, *, synchronized=False):
         """Cover a contiguous logical span, including speculative lookahead.
 
         The additional 2048 positions also cover the index kernel's rounded
@@ -169,19 +268,44 @@ class Slot:
             raise ValueError("page request exceeds capacity")
         if end <= self.limit:
             return
-        target = min(self.layout.capacity, ((end+2047)//2048 + 1)*2048)
+        target = self.layout.target(end)
         missing = self.layout.regions(target)[0] - self.pages.keys()
         if missing:
-            self.vm.sync()
+            self.pool.check(len(missing))
+            if not synchronized:
+                self.vm.sync()
             for i in sorted(missing):
                 self._map(i)
         self.limit = target
 
-    def writable(self, start, end):
+    def demand(self, start, end):
+        additional = len(self.layout.regions(self.layout.target(end))[0] - self.pages.keys()) if end > self.limit else 0
+        if start < self.protected:
+            for i in self.layout.regions(self.protected)[1] - self.layout.regions(start)[1]:
+                additional += self.pool.refs[self.pages[i]] > 1
+        return additional
+
+    def discard(self):
+        """Only after synchronization and invalidation of this slot's snapshot."""
+        for i in list(self.pages):
+            self._drop(i)
+        self.limit = self.protected = 0
+
+    def trim(self, end):
+        """Discard a previous request's suffix. The caller has synchronized all ranks."""
+        target = self.layout.target(end)
+        for i in sorted(self.pages.keys() - self.layout.regions(target)[0]):
+            self._drop(i)
+        self.limit = min(self.limit, target)
+        self.protected = min(self.protected, target)
+
+    def writable(self, start, end, *, synchronized=False):
         """Break sharing before a miss can overwrite any pinned field."""
         if not 0 <= start <= end:
             raise ValueError("invalid KV write range")
-        self.ensure(end)
+        if start < self.protected:
+            self.pool.check(self.demand(start, end))
+        self.ensure(end, synchronized=synchronized)
         if start >= self.protected:
             return
         protected = self.layout.regions(self.protected)[1]
@@ -201,9 +325,11 @@ class Slot:
         """Reclaim stale or shared pages before a complete snapshot overwrite."""
         if not 0 < end <= self.layout.capacity:
             raise ValueError("invalid replacement length")
-        target = min(self.layout.capacity, ((end+2047)//2048 + 1)*2048)
+        target = self.layout.target(end)
         stale = self.pages.keys() - self.layout.regions(target)[0]
         stale.update(i for i,h in self.pages.items() if self.pool.refs[h] > 1)
+        needed = self.layout.regions(target)[0] - (self.pages.keys()-stale)
+        self.pool.check(len(needed)-sum(self.pool.refs[self.pages[i]] == 1 for i in stale))
         if stale:
             self.vm.sync()
             for i in sorted(stale):
@@ -215,16 +341,17 @@ class Slot:
         """Install the prefix by aliasing full pages and copying private edges."""
         if source.pool is not self.pool or source is self or pos > source.limit:
             raise ValueError("invalid source mapping")
-        live, full, edges = self.layout.regions(pos)
-        if not self.pool.share:
-            full = frozenset()
-            edges = [(f.start, f.end(pos)) for f in self.layout.fields]
+        live = self.layout.regions(self.layout.target(pos))[0]
+        full, edges = self.layout.prefix(pos, self.pool.share, self.pool.private_keys)
+        stale = {i for i,h in self.pages.items() if
+                 (h != source.pages[i] if i in full else i not in live or self.pool.refs[h] > 1)}
+        needed = live - full - (self.pages.keys()-stale)
+        self.pool.check(len(needed)-sum(self.pool.refs[self.pages[i]] == 1 for i in stale))
         self.vm.sync()
         self.limit = 0
-        for i in list(self.pages):
-            if (i not in live or i in full or self.pool.refs[self.pages[i]] > 1):
-                self._drop(i)
-        for i in sorted(full):
+        for i in sorted(stale):
+            self._drop(i)
+        for i in sorted(full-self.pages.keys()):
             self._map(i, source.pages[i])
         self.ensure(pos)
         for a, b in edges:
@@ -252,7 +379,26 @@ def check_page_mib(page_mib):
     return page_mib
 
 
-def attach(engine, *, page_mib=2, capability=None, share=True):
+def reserve_collective(pool, device, slots, rate):
+    """Complete or roll back on every rank before entering graph collectives."""
+    import torch
+    import torch.distributed as dist
+    status = torch.zeros(1, dtype=torch.int32, device=device)
+    error = None
+    try:
+        pool.preallocate(slots, rate, torch.npu.mem_get_info()[0])
+    except Exception as exc:
+        error = exc
+        status.fill_(1)
+    dist.all_reduce(status)
+    if status.item():
+        pool.close()
+        raise MemoryError(f"KV startup reservation failed on {int(status.item())} rank(s): "
+                          f"{error or 'peer rank allocation failed'}") from error
+
+
+def attach(engine, *, page_mib=2, capability=None, share=True, max_slots=None,
+           prefix_hit_rate=0.95, private_keys=False):
     """Replace the bank once, before capturing any user graphs."""
     from .ds41 import BASE
     from .ds41_slots import _bank_view
@@ -262,7 +408,9 @@ def attach(engine, *, page_mib=2, capability=None, share=True):
     cap = capability or probe(engine.device)
     vm = AscendVMM(engine.device, attr=cap["attr"])
     layout = Layout.from_model(engine, page_mib << 20)
-    pool = PagePool(layout, vm, share=share and cap["alias"])
+    pool = PagePool(layout, vm, share=share and cap["alias"], private_keys=private_keys)
+    if max_slots is not None:
+        reserve_collective(pool, engine.device, max_slots, prefix_hit_rate)
     old = engine.journal.bank
     engine._restore_base_1024()
     try:

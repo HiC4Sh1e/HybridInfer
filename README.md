@@ -4,7 +4,9 @@
 
 完整模型请看 [DeepSeek-V4.1-Flash-1017 八卡后端](benchmarks/DS41.md)、[设备侧剖析](benchmarks/DS41-PROFILE.md)和[原生批量算子复测](benchmarks/DS41-OPTIMIZED.md)。该路径加载真实检查点和配套的 [TPOT41 昇腾算子](https://github.com/HiC4Sh1e/tpot41/tree/ace7c32d8d1e7c7d2a262bc83f5e4ce5f8297bad)，提供逐请求独立 KV、前缀复用和固定批量解码。
 
-**[分页 KV 设计与用法](benchmarks/PAGED-KV.md)** 和 [27 个场景的精度、显存、TPOT 与 TTFT 报告](benchmarks/DS41-PAGED.md)。默认 `kv_mode="contiguous"`。在 DS41 工厂中用 `create(dict(model_dir=path, kv_mode="paged", page_mib=2, share_pages=True, prefill_graph=True, prefill_chunk=128))` 显式启用物理页分配和固定前缀共享。通过 `worker.kv_stats()` 检查压缩 KV 实占。两种布局都能使用 `load_prefixes` 返回的同槽位句柄配合 `suffix_ids` 复用已验证前缀，也可继续传完整 `token_ids`。冷安装、首次启图和纯解码回放单独记录。
+**[1M 启动页池与多请求解码](benchmarks/DS41-POOL.md)**。DS41 工厂默认 `kv_mode="pool"`、8 槽、每槽 1,048,576 个总位置、16 MiB 页，`prefix_hit_rate=0.95` 时每卡预申请 4,768 MiB。请先应用[配套索引补丁](patches/tpot41-1m.patch)并重编 TPOT41。初始化显存不足会报错。用 `worker.kv_stats()` 分开查看已预留和已映射的物理内存。详见[混合批次与 32K 输出实测](benchmarks/DS41-POOL-RESULTS.md)。
+
+旧布局可显式选择 `kv_mode="contiguous"` 或 `kv_mode="paged"`。参见[分页 KV 管理](benchmarks/PAGED-KV.md)与[前一轮 27 个场景的精度、显存、TPOT 与 TTFT 报告](benchmarks/DS41-PAGED.md)。三种模式均支持完整 `token_ids` 和 `load_prefixes` 返回的同槽位句柄配合 `suffix_ids`。
 
 从仓库根目录将同级 HybridRSI 加入 Python 路径后，可离线执行 `python -m hybridrsi timeline benchmarks/ds41-pages.jsonl.gz --baseline contiguous --out results/pages-report` 重建交互时间线。综合图只对正式轮次求平均，逐批明细保留参考和预热。
 

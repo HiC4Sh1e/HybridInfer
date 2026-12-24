@@ -33,13 +33,16 @@ def launch():
     dist.init_process_group("hccl")
     try:
         root = Path(os.environ["DS41_MODEL"])
+        if os.getenv("DS41_STAGE") == "pool_service":
+            from .ds41_service_bench import run as service
+            return service(root, megamla)
         capability = None
-        if os.getenv("DS41_STAGE") in ("pages", "page_sweep"):
+        if os.getenv("DS41_STAGE") in ("pages", "page_sweep", "pool"):
             from .ds41_vmm import probe
             capability = probe(torch.device("npu", rank))
             megamla.record("vmm", **capability)
         start = time.perf_counter()
-        engine = open_engine(root)
+        engine = open_engine(root, 1 << 20) if os.getenv("DS41_STAGE") == "pool" else open_engine(root)
         if capability:
             engine._vmm_capability = capability
         try:
@@ -93,6 +96,9 @@ def run(e, bench, cache):
     if bench.STEPS < 1 or bench.REPS < 3 or BASE + max(lengths) + 6 * max(bench.STEPS, 6) > e.stop_pos:
         raise ValueError("unsafe number of verification rounds or insufficient repetitions")
     stage = os.getenv("DS41_STAGE", "single")
+    if stage == "pool":
+        from .ds41_pool_bench import run
+        return run(e, bench, cache, graphs, root, lengths)
     if stage == "page_sweep":
         from .ds41_page_sweep import run
         return run(e, bench, cache, graphs, root, lengths)
