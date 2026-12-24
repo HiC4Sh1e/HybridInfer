@@ -17,7 +17,9 @@ def git(root, *args):
     return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
 
 
-def prepare(plugin, kernels, dest, profile, mx=False, kernel_dest=None):
+def prepare(plugin, kernels, dest, profile, mx=False, kernel_dest=None, direct_graphs=False):
+    if direct_graphs and profile != "qli_cp8":
+        raise ValueError("direct graph capture requires the pinned qli_cp8 plugin")
     plugin, kernels, dest = (Path(p).resolve() for p in (plugin, kernels, dest))
     patches = Path(__file__).resolve().parents[1] / "patches"
     outputs = [dest] + ([Path(kernel_dest).resolve()] if kernel_dest else [])
@@ -43,6 +45,11 @@ def prepare(plugin, kernels, dest, profile, mx=False, kernel_dest=None):
         patch = patches / "vllm-ascend-ds41-mx.patch"
         git(dest, "apply", "--check", str(patch))
         git(dest, "apply", str(patch))
+    if direct_graphs:
+        # Deferring the final LM head must not collapse a non-terminal layer.
+        patch = patches / "vllm-ascend-ds41-tail.patch"
+        git(dest, "apply", "--check", str(patch))
+        git(dest, "apply", str(patch))
     if kernel_dest:
         git(kernels, "worktree", "add", "--detach", str(outputs[1]), KERNELS[profile])
         kernels = outputs[1]
@@ -53,7 +60,7 @@ def prepare(plugin, kernels, dest, profile, mx=False, kernel_dest=None):
     if not report["compatible"] or report["profile"] != profile:
         raise RuntimeError(f"kernel contract failed: {report}")
     return dict(plugin=PLUGIN, kernels=KERNELS[profile], mx=mx, boundary_patch=bool(kernel_dest and profile == "track_f"),
-                c2_patch=bool(kernel_dest and profile == "qli_cp8"),
+                c2_patch=bool(kernel_dest and profile == "qli_cp8"), direct_graphs=direct_graphs,
                 bindings=BASE_BINDINGS if profile == "track_f" else PLUGIN, **report)
 
 
@@ -64,5 +71,6 @@ if __name__ == "__main__":
     p.add_argument("dest", type=Path)
     p.add_argument("--profile", choices=KERNELS, default="track_f")
     p.add_argument("--kernel-dest", type=Path, help="prepare a separate kernel worktree patched for the chosen profile")
+    p.add_argument("--direct-graphs", action="store_true", help="limit target tail fusion to the last layer")
     p.add_argument("--mx", action="store_true", help="enable the optional six-row torch_npu cast fallback")
     print(json.dumps(prepare(**vars(p.parse_args())), indent=2))

@@ -31,6 +31,7 @@ def main():
         m = common_attn_metadata
         n = m.num_actual_tokens
         prefill = bool(m.is_prefilling[0])
+        assert m.seq_lens.tolist() == [m.positions[-1].item()+1]
         assert m.query_start_loc.tolist() == [0, n]
         assert m.slot_mapping.tolist() == [8 + i for i in m.positions.tolist()]
         expected = [s // 2 if s % 2 else -1 for s in m.slot_mapping.tolist()]
@@ -68,6 +69,7 @@ def main():
     wrapper = N(language_model=lambda *a, **kw: Language.forward(language, *a, **kw))
 
     class Model:
+        model = core
         token_lookback_depth = 3
         retire_engram_lookups = Mock()
 
@@ -149,6 +151,18 @@ def main():
             assert committed == list(range(25))
             assert calls[-4:] == [(False, 5), (False, 6)]*2
             assert worker.kv_stats()["active"] == 0
+            # Execute the two graph bodies directly without claiming a capture.
+            rank.set_step_graphs(True)
+            step = rank.steps
+            with rank.pages.reserve(30):
+                for start in (13, 17):
+                    positions = torch.arange(start, start+6)
+                    ids = positions.int()
+                    slots = rank.pages.slots(positions, start, 6)
+                    got, = step._draft(ids[:5], positions[:5], slots[:, :5].contiguous())
+                    assert got.tolist() == list(range(start+1, start+6))
+                    tokens, *aux = step._verify(ids, positions, slots.contiguous(), ids[:3].view(1, 3))
+                    assert tokens.tolist() == list(range(start+1, start+7)) and len(aux) == 3
             assert "vllm.v1.engine.llm_engine" not in sys.modules
             print("Direct DS41 control flow passed (CPU, synthetic one-layer math)", calls, selected)
         finally:

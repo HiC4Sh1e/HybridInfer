@@ -92,13 +92,28 @@ def _allocate(cfg, device, kv_bytes, draft=None):
 class RankTarget:
     backend = "vllm_ascend_model"
 
-    def __init__(self, model, cfg, cache, groups, pages, draft=None, graphs=False):
+    def __init__(self, model, cfg, cache, groups, pages, draft=None, graphs=False, step_graphs=False, round_graph=False):
         self.model, self.cfg, self.cache, self.groups, self.pages = model, cfg, cache, groups, pages
         self.lookback_depth = model.token_lookback_depth
         self.draft = draft
         self.graphs = {}
+        self.steps = None
+        self.steps_enabled = False
+        self.round_forward = None
         if graphs:
             self.set_graphs(True)
+        self.set_step_graphs(step_graphs, joint=round_graph)
+
+    def set_step_graphs(self, enabled, *, joint=False):
+        if enabled and joint:
+            raise ValueError("choose either step_graphs or round_graph")
+        if (enabled or joint) and not self.draft:
+            raise ValueError("step_graphs requires dspark")
+        if (enabled or joint) and self.steps is None:
+            from .steps import StepGraphs
+            self.steps = StepGraphs(self)
+        self.steps_enabled = enabled
+        self.round_forward = self.steps.round if joint else None
 
     def set_graphs(self, enabled):
         from ..ascend_graph import TensorGraphs
@@ -109,8 +124,9 @@ class RankTarget:
                 self.graphs["draft"] = TensorGraphs(self._sample, 1)
 
     def graph_stats(self):
+        graphs = {**self.graphs, **(self.steps.graphs if self.steps else {})}
         return {k: dict(captures=g.captures, replays=g.replays, eager=g.eager_calls)
-                for k, g in self.graphs.items()}
+                for k, g in graphs.items()}
 
     def _head(self, hidden):
         return (self._pick(self.model.compute_logits(hidden), hidden.shape[0], hidden.device),)
@@ -132,6 +148,13 @@ class RankTarget:
             self.draft.commit(count)
 
     def forward(self, phase, ids, positions, history, start, slots, logits):
+        # Short contexts can select a different L20 candidate path. Do not
+        # capture it in a graph shared with the regular long-context path.
+        if self.steps_enabled and phase in ("draft", "verify") and start >= 512:
+            return self.steps.run(phase, ids, positions, history, slots, logits)
+        return self._execute(phase, ids, positions, history, start+ids.numel(), slots, logits)
+
+    def _execute(self, phase, ids, positions, history, end, slots, logits, *, graph_query=None):
         from vllm.config import set_current_vllm_config
         from vllm.config.compilation import CUDAGraphMode
         from vllm.forward_context import set_forward_context
@@ -140,12 +163,16 @@ class RankTarget:
         from vllm_ascend.worker.v2.attn_utils import build_attn_metadata, build_attn_state
 
         n = ids.numel()
-        lengths = np.array([start + n], dtype=np.int32)
+        captured = graph_query is not None
+        lengths = np.array([end], dtype=np.int32)
         scheduled = np.array([n], dtype=np.int32)
         drafting = phase == "draft"
         valid = np.array([1], dtype=np.int32) if drafting or phase == "verify" else scheduled
         query = torch.tensor([0, n], dtype=torch.int32)
-        q = query.to(ids.device)
+        q = graph_query if captured else query.to(ids.device)
+        # In graph mode the host supplies only an upper bound. The actual
+        # sequence length is derived on device from each step's positions.
+        seq = positions[-1:].int() + 1 if captured else torch.from_numpy(lengths).to(ids.device)
         cfg = self.draft.cfg if drafting else self.cfg
         with set_current_vllm_config(cfg):
             update_cos_sin(positions)
@@ -155,7 +182,7 @@ class RankTarget:
                 kv_cache_config=self.cache, parallel_config=cfg.parallel_config,
                 num_reqs=1, num_actual_reqs=1, num_tokens=n, num_input_tokens=n, num_actual_tokens=n,
                 query_start_loc_cpu=query, query_start_loc_gpu=q, max_query_len=n, positions=positions,
-                seq_lens_np=lengths, seq_lens=torch.from_numpy(lengths).to(ids.device),
+                seq_lens_np=lengths, seq_lens=seq, full_graph_mode=captured,
                 max_seq_len=self.pages.capacity, attn_state=state,
                 is_prefilling=torch.tensor([phase == "prefill"], dtype=torch.bool),
                 block_tables=self.pages.tables, slot_mappings=slots, causal=not drafting)
@@ -164,14 +191,25 @@ class RankTarget:
                                      cudagraph_runtime_mode=CUDAGraphMode.NONE, skip_compiled=True):
                 if drafting:
                     hidden = self.draft.model(input_ids=ids, positions=positions, inputs_embeds=None)
+                    if captured:
+                        return self._sample(hidden, ids[:1])
                     tokens, = self.graphs.get("draft", self._sample)(hidden, ids[:1])
                     return self._read(tokens)
                 try:
                     extra = self.model.prepare_engram_inputs(ids, positions, n, lookback_token_ids=history,
-                                                            query_start_loc=q, cg_mode=CUDAGraphMode.NONE)
+                                                            query_start_loc=q, cg_mode=(
+                                                                CUDAGraphMode.PIECEWISE if captured
+                                                                else CUDAGraphMode.NONE))
                     output = self.model(input_ids=ids, positions=positions, lookback_token_ids=history, **extra)
                 finally:
-                    self.model.retire_engram_lookups()
+                    # PIECEWISE ran lookup on the capture stream itself. A
+                    # stale auxiliary stream from prefill cannot join this graph.
+                    if not captured:
+                        self.model.retire_engram_lookups()
+                if captured:
+                    from .steps import finish_tail
+                    hidden, aux = finish_tail(self.model, output)
+                    return (*self._head(hidden), *aux)
                 if self.draft and phase != "decode":
                     self.draft.stage(output, positions, slots)
                     if phase == "prefill":
@@ -206,6 +244,10 @@ class RankTarget:
 
     def close(self):
         self.graphs.clear()
+        if self.steps is not None:
+            self.round_forward = None
+            self.steps.graphs.clear()
+            self.steps = None
         self.draft = None
         # Rank lifetime belongs to the launcher, including its process groups.
         if hasattr(self.model, "close_shared_engram"):
@@ -214,7 +256,7 @@ class RankTarget:
         self.model = self.cfg = self.cache = self.groups = self.pages = None
 
 
-def load_target(cfg, kv_bytes, *, dspark=False, graphs=False):
+def load_target(cfg, kv_bytes, *, dspark=False, graphs=False, step_graphs=False, round_graph=False):
     import torch.distributed as dist
     if not dist.is_initialized() or dist.get_backend() != "hccl" or dist.get_world_size() != 8:
         raise RuntimeError("initialize eight HCCL ranks and Ascend TP groups before loading the model")
@@ -257,15 +299,19 @@ def load_target(cfg, kv_bytes, *, dspark=False, graphs=False):
             if isinstance(module, DeepseekV41Compressor) and module.ratio == 2:
                 module.prepare_ring_compressor(cfg.scheduler_config.max_num_batched_tokens, device)
     eos = model.hf_text_config.eos_token_id
-    return (RankTarget(network, cfg, cache, groups, pages, draft, graphs), cfg.scheduler_config.max_num_batched_tokens,
+    return (RankTarget(network, cfg, cache, groups, pages, draft, graphs, step_graphs, round_graph), cfg.scheduler_config.max_num_batched_tokens,
             [eos] if isinstance(eos, int) else (eos or ()))
 
 
 def create(config):
     """Attach to a caller-initialized TP8 rank. No engine or process group is created here."""
-    settings = {k: config.pop(k, False) for k in ("dspark", "graphs")}
+    settings = {k: config.pop(k, False) for k in ("dspark", "graphs", "step_graphs", "round_graph")}
     if not all(type(value) is bool for value in settings.values()):
-        raise ValueError("dspark and graphs must be booleans")
+        raise ValueError("dspark, graphs, step_graphs and round_graph must be booleans")
+    if settings["step_graphs"] and settings["round_graph"]:
+        raise ValueError("choose either step_graphs or round_graph")
+    if (settings["step_graphs"] or settings["round_graph"]) and not settings["dspark"]:
+        raise ValueError("round_graph or step_graphs requires dspark")
     if set(config) != {"vllm_config", "kv_bytes"} or type(config["kv_bytes"]) is not int or config["kv_bytes"] <= 0:
         raise ValueError("provide an initialized TP8 rank's vllm_config and a positive kv_bytes per rank")
     return DS41Single(*load_target(config["vllm_config"], config["kv_bytes"], **settings))

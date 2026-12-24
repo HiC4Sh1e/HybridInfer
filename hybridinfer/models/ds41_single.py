@@ -142,10 +142,15 @@ class DS41Single:
             while reason != "stop" and len(result) < limit:
                 cursor = len(ids)-1
                 if speculative:
-                    drafts = self.target.propose(ids[-1], cursor)
-                    ids.extend(drafts)
-                    prediction = self._forward("verify", ids, cursor, cursor+6, 6)
-                    del ids[cursor+1:]
+                    joint = getattr(self.target, "round_forward", None)
+                    if joint is not None and cursor >= 512:
+                        depth = self.target.lookback_depth
+                        drafts, prediction = joint(ids[-1], cursor, ids[cursor-depth:cursor][::-1])
+                    else:
+                        drafts = self.target.propose(ids[-1], cursor)
+                        ids.extend(drafts)
+                        prediction = self._forward("verify", ids, cursor, cursor+6, 6)
+                        del ids[cursor+1:]
                     keep, packet = verify_step(drafts, prediction)
                     accepted += keep
                     corrected += int(keep < 5)

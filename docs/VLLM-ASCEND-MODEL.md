@@ -102,3 +102,38 @@ python benchmarks/ds41_compare_report.py stock.jsonl tuned.jsonl direct.jsonl
 ```
 
 直连建议先运行 6K，验证后去掉 `--lengths 6144` 覆盖六档，并按实际规划提高 `--kv-gib`。默认每组预热一次、正式三次。固定最后 128 个用户 token 为未命中部分，生成 64 个 token。直连路径通过模型预填安装前缀，原生路径从快照恢复。安装耗时和启动耗时单列。TPOT 为第一枚到最后一枚交付时间差除以 63。ITL 使用三轮合并的 189 个相邻间隔，同一包内间隔记为零，另报非首包的平均间隔和平均每包 token 数。吞吐同时给出解码和包含 TTFT 的口径。内存统计分别为各卡分配器已分配峰值、保留峰值和请求结束时设备占用量的最大值，后者包括外部分配。
+
+## 直调主干图的开关和约束
+
+主干图只用于 **DS41、TP8、B1、设备端 Engram、T=5/6**。三个开关在构造时指定，默认都关闭。每次请求仍需要 `dspark=True` 才会进入投机循环。
+
+| 选项 | 运行范围 |
+|---|---|
+| `graphs=True` | 预填输出头、普通前向的目标输出头和草稿采样。可与下列任一选项组合。 |
+| `step_graphs=True` | 草稿、目标各自捕获主干和输出。候选回到 Python 一次，便于单独验证两个阶段。 |
+| `round_graph=True` | 一次图提交执行 T=5 草稿、Markov 采样、T=6 验证和目标选词。候选和目标预测合并为 11 个整数回读。 |
+
+后两个选项互斥，且创建时需要同时加载 DSpark。前向起点在 512 以前时走原路径，避免复用 L20 的短上下文分支。图模式不改变预填、EOS、上限截断和受控回退。图捕获或设备运行失败应销毁该 worker 并从新配置重启，不在已部分写入的 KV 上重试。关闭主干图即可回到输出头模式。
+
+[整轮图](../hybridinfer/backends/vllm_ascend/steps.py)的输入是当前位置、锚点和 Engram 历史。额外五个位置用于受控回退探针，普通请求固定填 -1。每轮从设备上的位置计算真实长度，CPU 上限仅用于布局。按当前块表索引物理槽，即使第一次捕获时物理页连续也不固化首块地址。草稿 T=5 只读取前五行，目标 T=6 覆盖整段。图输出带回三层辅助状态，HybridInfer 在图外决定接受数，仅对实际交付的行写入草稿上下文。末尾只交付三枚时也只提交三行。
+
+### 配套软件与复测
+
+请使用单独的工作树。下列命令在已安装 HybridInfer 或设置好根目录 PYTHONPATH 后执行。插件和算子源目录指已有本地 Git 克隆，输出目录需为新路径。按[插件构建说明](VLLM-ASCEND.md)安装编译产物并加载厂商算子环境。
+
+```bash
+python -m benchmarks.prepare_vllm_ds41 "$VA_SRC" "$DK_SRC" "$VA" \
+    --profile qli_cp8 --kernel-dest "$DK" --mx --direct-graphs
+```
+
+新增的[末层条件修正](../patches/vllm-ascend-ds41-tail.patch)仅作用于指定的插件副本。捕获期间输出头可延迟到目标网络尾部处理，但仅实际末层可触发尾部折叠。同步 Engram 查询在捕获流内完成，不再对预填使用的辅助流插入等待。
+
+```bash
+torchrun --standalone --nproc-per-node=8 benchmarks/ds41_compare.py direct "$DS41_MODEL" \
+    --tpot41 "$STOCK" --output rounds.jsonl --kv-gib 4 --dspark --graphs \
+    --pair-rounds --repeats 5 --check-rollback --lengths 6144 16384
+PYTHONPATH="../HybridRSI:$PYTHONPATH" python -m benchmarks.ds41_step_screen \
+    rounds.jsonl --lengths 6144 16384
+```
+
+替换为 `--pair-steps` 可单独对照两张主干图。去掉两处 `--lengths` 使用六档矩阵。只在已审核的本地检查点确实需要时添加 `--trust-remote-code`。可另加 `--trace-rounds` 采集计时外的两次请求，或加 `--check-alternate` 检查 6K 两个不同后缀。额外数据写在同目录的 `.stages.jsonl`、`.probes.jsonl`，不混入正式请求。

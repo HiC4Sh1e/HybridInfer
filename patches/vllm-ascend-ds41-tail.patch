@@ -1,0 +1,9 @@
+--- a/vllm_ascend/models/deepseek_v41/low_latency/fused_layer.py
++++ b/vllm_ascend/models/deepseek_v41/low_latency/fused_layer.py
+@@ -286,5 +286,5 @@
+             state.engram_post = DeferredEngramPost(output=output, post=y.post, comb=y.comb)
+             return y.residual, y.pre
+-        if getattr(state, "defer_tail_lmhead", False) or getattr(state, "fuse_tail_post_collapse", False):
++        if getattr(state, "fuse_tail_post_collapse", False):
+             ta = getattr(state, "tail_aux", None)
+             return finish_tail_handoff(layer, output, y.residual, y.post, y.comb, y.pre, state, draft=self.draft, aux_res=None if ta is None else list(ta.residuals), aux_out=None if ta is None else ta.outputs)

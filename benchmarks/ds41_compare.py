@@ -106,8 +106,7 @@ def check_rollback(worker, request, greedy):
     origin = worker.target.pages.prefix + len(request["suffix_ids"])
     observed = []
 
-    def controlled(anchor, start):
-        proposed = propose(anchor, start)
+    def forced(anchor, start, proposed):
         k = sequence[len(observed)]
         offset = start-origin
         if len(proposed) != 5 or anchor != greedy[offset]:
@@ -118,7 +117,17 @@ def check_rollback(worker, request, greedy):
             chosen[k] = (greedy[offset+1+k]+1) % 129280
         return chosen
 
-    with patch.object(worker.target, "propose", controlled):
+    def controlled(anchor, start):
+        return forced(anchor, start, propose(anchor, start))
+
+    joint = getattr(worker.target, "round_forward", None)
+
+    def controlled_joint(anchor, start, history):
+        overrides = forced(anchor, start, [-1]*5)
+        return joint(anchor, start, history, overrides=overrides)
+
+    method = ("round_forward", controlled_joint) if joint is not None else ("propose", controlled)
+    with patch.object(worker.target, *method):
         result = worker.infer(dict(request, dspark=True))
     trace = result["stats"]["speculative_decoding"]["rounds"]
     frontier, expected = origin, []
@@ -140,6 +149,7 @@ def run(args, setup):
                 f.write(line+"\n")
 
     direct = args.backend == "direct"
+    paired = args.pair_steps or args.pair_rounds
     barrier()
     start = clock()
     worker = create(dict(model="ds41", **setup))
@@ -164,37 +174,69 @@ def run(args, setup):
                 modes.append("dspark")
             if direct and args.graphs:
                 modes.append("dspark_graph" if args.dspark else "greedy_graph")
-            for mode in modes:
-                if direct:
+            if paired:
+                if not worker.target.graphs:
+                    worker.target.set_graphs(True)
+                modes = ["dspark_graph", "dspark_round_graph" if args.pair_rounds else "dspark_step_graph"]
+                schedule = [(mode, rep) for rep in range(args.repeats+1)
+                            for mode in (modes[::-1] if rep and rep % 2 == 0 else modes)]
+            else:
+                schedule = [(mode, rep) for mode in modes for rep in range(args.repeats+1)]
+            for mode, rep in schedule:
+                if paired:
+                    worker.target.set_step_graphs(mode == "dspark_step_graph", joint=mode == "dspark_round_graph")
+                elif direct and rep == 0:
                     worker.target.set_graphs(mode.endswith("_graph"))
-                for rep in range(args.repeats+1):
-                    request = dict(prefix_ids=handles, suffix_ids=ids[-128:], max_new_tokens=64)
-                    if direct:
-                        request.update(ignore_eos=True, dspark=mode.startswith("dspark"))
-                    else:
-                        request.update(plan="tp8" if args.backend == "tp8" else "auto")
-                    barrier()
-                    torch.npu.reset_peak_memory_stats()
-                    result = worker.infer(request) if direct else native_request(worker, request)
-                    stats = result["stats"]
-                    actual = digest(result["token_ids"])
-                    hits = int(result["cache_hits"][0]) - (BASE if direct else 0)
-                    good = actual == expected and hits == length-128 and len(result["token_ids"]) == 64
-                    vote = torch.tensor(int(good), dtype=torch.int32, device="npu")
-                    dist.all_reduce(vote, op=dist.ReduceOp.MIN)
-                    emit("request", mode=mode, length=length, rep=rep, phase="warmup" if rep == 0 else "measure",
-                         output_digest=actual, ok=bool(vote.item()), hits=hits, hit_rate=hits/length,
-                         e2e_tps=64000/stats["elapsed_ms"], decode_tps=1000/stats["tpot_ms"],
-                         graph=worker.target.graph_stats() if direct else {}, **stats, **memory())
-                    if not vote.item():
-                        raise RuntimeError("output or hit count disagrees with archived TP8 case")
-                    if mode == "greedy":
-                        greedy = result["token_ids"]
+                request = dict(prefix_ids=handles, suffix_ids=ids[-128:], max_new_tokens=64)
+                if direct:
+                    request.update(ignore_eos=True, dspark=mode.startswith("dspark"))
+                else:
+                    request.update(plan="tp8" if args.backend == "tp8" else "auto")
+                barrier()
+                torch.npu.reset_peak_memory_stats()
+                result = worker.infer(request) if direct else native_request(worker, request)
+                stats = result["stats"]
+                actual = digest(result["token_ids"])
+                hits = int(result["cache_hits"][0]) - (BASE if direct else 0)
+                good = actual == expected and hits == length-128 and len(result["token_ids"]) == 64
+                vote = torch.tensor(int(good), dtype=torch.int32, device="npu")
+                dist.all_reduce(vote, op=dist.ReduceOp.MIN)
+                emit("request", mode=mode, length=length, rep=rep, phase="warmup" if rep == 0 else "measure",
+                     output_digest=actual, ok=bool(vote.item()), hits=hits, hit_rate=hits/length,
+                     e2e_tps=64000/stats["elapsed_ms"], decode_tps=1000/stats["tpot_ms"],
+                     graph=worker.target.graph_stats() if direct else {}, **stats, **memory())
+                if not vote.item():
+                    raise RuntimeError("output or hit count disagrees with archived TP8 case")
+                if mode == "greedy":
+                    greedy = result["token_ids"]
             if args.check_rollback:
                 barrier()
+                if paired:
+                    worker.target.set_step_graphs(args.pair_steps, joint=args.pair_rounds)
+                    greedy = worker.infer(dict(request, dspark=False))["token_ids"]
+                    if digest(greedy) != expected:
+                        raise RuntimeError("greedy rollback reference does not match TP8")
                 trial = check_rollback(worker, request, greedy)
                 barrier()
                 emit("controlled_rejections", length=length, **trial)
+            if args.trace_rounds:
+                from ds41_round_trace import sample
+                for mode in modes:
+                    worker.target.set_step_graphs(mode == "dspark_step_graph", joint=mode == "dspark_round_graph")
+                    barrier()
+                    trace = sample(worker, request, expected)
+                    if dist.get_rank() == 0:
+                        with args.output.with_suffix(".stages.jsonl").open("a", encoding="utf8") as f:
+                            f.write(json.dumps(dict(mode=mode, length=length, **trace))+"\n")
+            if args.check_alternate and length == 6144:
+                from ds41_round_trace import alternate_prompts
+                barrier()
+                for probe in alternate_prompts(worker, request, args.model_dir, joint=args.pair_rounds):
+                    if dist.get_rank() == 0:
+                        with args.output.with_suffix(".probes.jsonl").open("a", encoding="utf8") as f:
+                            f.write(json.dumps(probe)+"\n")
+                    if not probe["control_equal"] or not probe["rounds_equal"]:
+                        raise RuntimeError("alternate prompt diverged from the DSpark control")
         emit("completed")
     finally:
         worker.close()
@@ -213,6 +255,15 @@ def main():
     p.add_argument("--kv-gib", type=int, default=8)
     p.add_argument("--dspark", action="store_true")
     p.add_argument("--graphs", action="store_true")
+    pair = p.add_mutually_exclusive_group()
+    pair.add_argument("--pair-rounds", action="store_true",
+                      help="alternate DSpark head-only and single-round graphs in one resident worker")
+    pair.add_argument("--pair-steps", action="store_true",
+                   help="alternate DSpark head-only and full decode-step graphs in one resident worker")
+    p.add_argument("--check-alternate", action="store_true",
+                   help="also check two matched variants of the 6K prompt outside timing")
+    p.add_argument("--trace-rounds", action="store_true",
+                   help="trace one extra request per arm after each resident comparison")
     p.add_argument("--check-rollback", action="store_true",
                    help="force acceptance counts 0 to 5 over eighteen extra rounds outside timing")
     p.add_argument("--trust-remote-code", action="store_true")
@@ -221,6 +272,12 @@ def main():
         p.error("positive repeats required, native runs also need trusted --cache snapshots")
     if args.check_rollback and (args.backend != "direct" or not args.dspark):
         p.error("--check-rollback requires direct --dspark")
+    if (args.pair_steps or args.pair_rounds) and (args.backend != "direct" or not args.dspark or not args.graphs or args.repeats < 3):
+        p.error("paired replay requires direct --dspark --graphs and at least three pairs")
+    if args.check_alternate and (6144 not in args.lengths or not (args.pair_steps or args.pair_rounds)):
+        p.error("--check-alternate requires a paired run at 6144")
+    if args.trace_rounds and not (args.pair_steps or args.pair_rounds):
+        p.error("--trace-rounds needs a paired comparison")
     with ranks(args) as setup:
         run(args, setup)
 

@@ -112,14 +112,22 @@ class Pages:
     def slots(self, positions, start, rows):
         if rows < 1 or rows > self.max_step or start < 0 or start + rows > self.end:
             raise ValueError("unreserved KV positions")
-        out = torch.empty((len(self.groups), (rows + 15) // 16 * 16),
-                          dtype=torch.int64, device=self.device)[:, :rows]
-        if self._bases is not None:
-            torch.add(self._bases, positions, out=out)
-        else:
-            columns = positions // self._divisors
-            ids = self._table.gather(1, columns)
-            torch.add(ids * self._sizes, positions % self._sizes, out=out)
+        if self._bases is None:
+            return self.indexed_slots(positions)
+        out = self._aligned(rows)
+        torch.add(self._bases, positions, out=out)
+        return out.masked_fill_(self._ring, -1)
+
+    def _aligned(self, rows):
+        return torch.empty((len(self.groups), (rows + 15) // 16 * 16),
+                           dtype=torch.int64, device=self.device)[:, :rows]
+
+    def indexed_slots(self, positions):
+        """Read the live table even when the first capture had contiguous blocks."""
+        out = self._aligned(positions.numel())
+        columns = positions // self._divisors
+        ids = self._table.gather(1, columns)
+        torch.add(ids * self._sizes, positions % self._sizes, out=out)
         return out.masked_fill_(self._ring, -1)
 
     def stats(self):

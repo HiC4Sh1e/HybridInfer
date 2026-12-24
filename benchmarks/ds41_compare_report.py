@@ -12,7 +12,7 @@ def summarize(paths, repeats=3):
     if repeats < 1:
         raise ValueError("positive repeat count required")
     buckets, inputs, outputs = defaultdict(list), {}, {}
-    modes = {"direct": {"greedy", "dspark", "greedy_graph", "dspark_graph"},
+    modes = {"direct": {"greedy", "dspark", "greedy_graph", "dspark_graph", "dspark_step_graph", "dspark_round_graph"},
              "tp8": {"tp8"}, "ascend950": {"ascend950"}}
     for path in paths:
         installed = set()
@@ -43,6 +43,10 @@ def summarize(paths, repeats=3):
                 raise ValueError(f"invalid delivery trace at {n}/{mode}")
             if mode.endswith("_graph"):
                 engines = ("target", "draft") if mode == "dspark_graph" else ("target",)
+                if mode == "dspark_step_graph":
+                    engines = ("draft_step", "verify_step")
+                if mode == "dspark_round_graph":
+                    engines = ("round",)
                 for engine in engines:
                     g = row["graph"][engine]
                     if g["captures"] < 1 or g["replays"] <= g["captures"] or g["eager"]:
