@@ -17,6 +17,7 @@ _MODULES = {
     ("local", "torch"): "hybridinfer.adapter",
     ("ds41", "ascend950"): "hybridinfer.backends.ascend950.ds41_runtime",
     ("ds41", "tpot41"): "hybridinfer.backends.tpot41",
+    ("ds41", "vllm_ascend_model"): "hybridinfer.backends.vllm_ascend.rank",
     ("ds41", "vllm_ascend"): "hybridinfer.backends.vllm_ascend",
 }
 

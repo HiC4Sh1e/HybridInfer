@@ -1,5 +1,9 @@
 # HybridInfer 演进记录
 
+## 2026-12-24 · 将请求循环与模型执行分开
+
+为避免引入第二套调度和缓存管理，增加 [vllm_ascend_model](docs/VLLM-ASCEND-MODEL.md)。由 HybridInfer 管理请求、分块、历史、KV 页号与回收，直接驱动上游模型前向。两套依赖均通过无设备控制流检查，已区分 6 行预填尾块与 6 行目标验证。八卡加载和输出尚未验证。当前使用逐 token 贪心与独立候选验证，完整 DSpark 和多槽实验分别保留原有对照与 `ascend950` 入口。
+
 ## 2026-12-24 · 独立的 vLLM-Ascend TP8 后端
 
 为比较同一 DS41 模型的两套执行器，新增 [vLLM V1 后端](docs/VLLM-ASCEND.md)，由 vLLM 管理单请求分块预填、DSpark 验证和 KV。工厂在加载权重前检查算子包的导入及关键字。默认适配指定的算子主干，完整 QLI-CP8 路径单独配套。记录 TTFT、TPOT、ITL 及每请求投机计数，使用存档的 TP8 输入与输出摘要进行[分阶段验证](benchmarks/DS41-VLLM.md)。原有后端配置不变。兼容性或精度不满足时关闭实例，使用原有 `ascend950` 启动方式恢复。

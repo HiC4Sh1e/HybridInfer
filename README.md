@@ -1,6 +1,6 @@
 # HybridInfer
 
-**[vLLM-Ascend 单请求 TP8 后端](docs/VLLM-ASCEND.md)**　使用 `model="ds41", backend="vllm_ascend"` 接入 vLLM V1、DSpark 和 dsv41_kernels。请先[核对版本组合和验证范围](benchmarks/DS41-VLLM.md)。由一个控制进程创建八卡引擎。多批解码仍选择 `ascend950`。
+**[vLLM-Ascend 模型直调实验](docs/VLLM-ASCEND-MODEL.md)**　使用 `model="ds41", backend="vllm_ascend_model"`。HybridInfer 负责单请求分块预填、生成循环和 KV 页号，八个进程各自执行一次模型前向。已验证无设备控制流，八卡精度和性能待测。[完整 vLLM 引擎](docs/VLLM-ASCEND.md)保留为独立对照。多批解码仍选择 `ascend950`。
 
 **[从 CPU 示例到新硬件接入](docs/BACKENDS.md)**　按模型与硬件选择 `hybridinfer.create`，了解公共组件、DS41 和 tpot41 的边界。已有入口继续可用。等待设备时可按[外环复盘](https://github.com/HiC4Sh1e/HybridRSI/blob/main/hybridrsi/skills/outer-loop/SKILL.md)完成 CPU 回归、历史失败定位与知识核验。
 

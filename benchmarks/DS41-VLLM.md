@@ -1,5 +1,7 @@
 # DS41 vLLM-Ascend TP8 后端验证
 
+本页记录依赖配对和整引擎对照。**[模型直调实验](../docs/VLLM-ASCEND-MODEL.md)** 使用另一套请求和 KV 控制流。新增 7 项单元测试后，HybridInfer 共 127 项通过，1 项 NPU 图测试跳过。两种组合都通过了[直调控制流检查](check_vllm_ds41_direct.py)。这部分尚无八卡实测。
+
 2026-12-24。验证目标是让同一套 HybridInfer 请求接口可以驱动 vLLM V1，在相同 token 输入上与独立 TP8 对照。[构建方法、引擎分工和运行条件](../docs/VLLM-ASCEND.md)。
 
 ## 两个仓库能否直接组合

@@ -1,4 +1,6 @@
-# DeepSeek-V4.1 的 vLLM-Ascend TP8 后端
+# DeepSeek-V4.1 的 vLLM-Ascend TP8 整引擎对照
+
+如需 HybridInfer 管理请求和 KV，请使用[模型直调后端](VLLM-ASCEND-MODEL.md)。两条路径共用本页的依赖准备步骤，启动方式不同。
 
 HybridInfer 通过 `model="ds41", backend="vllm_ascend"` 启动一个 vLLM V1 引擎。一个控制进程拥有八卡 worker。它直接接收已编码的 token，支持单请求分块预填、DSpark 贪心解码、增量输出计时和前缀缓存重置。不需要运行 HTTP 服务，也不需要安装 tpot41。只有复用已有精度基准的脚本需要读取 tpot41 的输入模板。
 

@@ -29,7 +29,8 @@ finally:
 | local / torch | [adapter](../hybridinfer/adapter.py) | CPU 或适配的 torch 设备 | 小模型、单请求 JSON 接口。连续批处理用 `ContinuousBatcher` |
 | ds41 / ascend950 | [ds41_runtime](../hybridinfer/backends/ascend950/ds41_runtime.py) | 匹配的 tpot41 及原生算子、8 个已初始化的 HCCL 进程、真实权重 | 单槽预填、1/2/4/8 批解码、独立前缀、固定页池 |
 | ds41 / tpot41 | [tpot41](../hybridinfer/backends/tpot41.py) | 已初始化的 tpot41 八卡进程 | 原引擎的单请求桥接，用作对照 |
-| ds41 / vllm_ascend | [vllm_ascend](VLLM-ASCEND.md) | 单控制进程，vLLM 0.35.0、配套插件和 dsv41_kernels、八卡及真实权重 | 单请求分块预填与 DSpark 解码，使用 vLLM 管理 KV |
+| ds41 / vllm_ascend_model | [模型直调](VLLM-ASCEND-MODEL.md) | 八个已初始化 TP rank、各自独立的模型配置和 KV 预算 | HybridInfer 调度与 KV 管理。实验性 B1 贪心与单轮目标验证 |
+| ds41 / vllm_ascend | [整引擎对照](VLLM-ASCEND.md) | 单控制进程，vLLM 0.35.0、配套插件和 dsv41_kernels、八卡及真实权重 | 单请求分块预填与 DSpark 解码，使用 vLLM 管理 KV |
 
 [工厂](../hybridinfer/core/factory.py)在创建时选择一次后端，直接返回原生 worker。业务请求直接调用实例，不在每个 token 的热路径上做查表、代理或复制。未知组合直接报错。老的 `hybridinfer.adapter:create`、`hybridinfer.ds41_runtime:create`、`hybridinfer.tpot41_backend:create` 继续可用。旧 Python 模块名指向相同模块对象，避免两份缓存和全局状态。
 
@@ -43,7 +44,7 @@ finally:
 
 ## 完整 DS41 和上游引擎
 
-下列部署步骤适用于 `ascend950` 后端。使用 `vllm_ascend` 时请直接按[单控制进程启动方法](VLLM-ASCEND.md)操作。两套引擎独立分配和管理 KV，不能直接交换前缀句柄。
+下列部署步骤适用于 `ascend950` 后端。模型直调使用[独立 TP8 启动器](VLLM-ASCEND-MODEL.md)，整引擎对照使用[单控制进程](VLLM-ASCEND.md)。各后端独立分配和管理 KV，不能直接交换前缀句柄。
 
 使用[固定提交的 tpot41](https://github.com/HiC4Sh1e/tpot41/tree/ace7c32d8d1e7c7d2a262bc83f5e4ce5f8297bad)的独立副本，先核对[构建和数据准备](../benchmarks/DS41.md)、[1M 页池](../benchmarks/DS41-POOL.md)及[算子构建顺序](../benchmarks/DS41-SCALE-DESIGN.md)。本仓不内置权重、tpot41 源码或共享库。不要让基线与候选复用被替换过的二进制。上游更新时检查 ABI、缓存布局、索引模式、图捕获和逐包对照。
 
