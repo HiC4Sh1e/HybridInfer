@@ -1,6 +1,6 @@
 """HybridRSI process adapter. Only JSON-safe token IDs cross the boundary."""
-from .engine import Engine
-from .model import EngineConfig
+from .core.engine import Engine
+from .models.local import EngineConfig
 
 
 class Adapter(Engine):
@@ -30,6 +30,6 @@ def create(config: dict):
         raise ValueError("graph requires an Ascend NPU")
     engine = Adapter(cfg, packed_decode=packed)
     if graph:
-        from .ascend_graph import enable_graph
+        from .backends.ascend_graph import enable_graph
         enable_graph(engine)
     return engine

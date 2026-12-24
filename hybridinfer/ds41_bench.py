@@ -36,7 +36,7 @@ def launch():
         if os.getenv("DS41_STAGE") == "batch_screen":
             from .ds41_batch_screen import run as screen_batch
             return screen_batch(root, megamla)
-        if os.getenv("DS41_STAGE") == "batch_scale":
+        if os.getenv("DS41_STAGE") in ("batch_scale","batch_check","batch_single"):
             from .ds41_scale import run as scale
             return scale(root, megamla)
         if os.getenv("DS41_STAGE") == "batch_clock":

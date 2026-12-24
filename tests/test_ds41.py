@@ -241,6 +241,9 @@ class TestPrefix(unittest.TestCase):
                 w.capture_index_plan(("v11", "v13"))
 
     def test_single_plan(self):
+        available = {"tp8","v14","v11","v19"}
+        self.assertEqual([single_plan(n,available) for n in (6144,65535,65536,262144,524288,524289)],
+                         ["v14","tp8","v19","v19","v19","v11"])
         self.assertEqual([single_plan(k * 1024) for k in (6, 16, 64, 128, 256, 512)],
                          ["tp8", "tp8", "rows", "reindex", "rows", "rows"])
         self.assertEqual([single_plan(k * 1024, {"tp8", "v11"}) for k in (6, 16, 64, 128, 256, 512)],

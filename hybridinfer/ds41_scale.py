@@ -9,7 +9,8 @@ import torch
 from .ds41 import BASE, SIZES, digest, sync
 from .ds41_multi_bench import _agree, prompts_for
 from .ds41_page_bench import packet_identity
-from .ds41_runtime import controls, create, index_modes
+from . import create
+from .ds41_runtime import controls, index_modes, single_plan
 from .ds41_timeline import workloads
 
 
@@ -32,6 +33,10 @@ def run(model_dir, bench):
     root = Path(os.environ["DS41_CACHE"])
     kernel,_,options = os.environ["DS41_OPTIONS"].partition(",")
     reference = kernel == "reference"
+    check_only = os.environ.get("DS41_STAGE") == "batch_check"
+    singles_only = os.environ.get("DS41_STAGE") == "batch_single"
+    if reference and (check_only or singles_only):
+        raise ValueError("candidate kernel required")
     if reference:
         kernel = "stock"
     variant,_,minimum = options.partition(",")
@@ -46,13 +51,15 @@ def run(model_dir, bench):
     def now():
         return round((perf_counter()-origin)*1000, 4)
 
-    w = create(dict(model_dir=model_dir, prefill_graph=True, batch_kernel=kernel,
+    w = create(dict(model="ds41", backend="ascend950", model_dir=model_dir,
+                    prefill_graph=True, batch_kernel=kernel,
+                    variants=("v11","v14","v19") if singles_only else ("v11","v14"),
                     batch_long_index=variant, batch_index_min_tokens=threshold,
                     mixed_profiles=[mixed[:b] for b in (2,4,8)]))
     e = w.engine
     pool = e.journal.paged.pool
     try:
-        if reference:
+        if reference or singles_only:
             scenes = [(c,lengths,(1,)) for c,lengths,_ in scenes if c != "mixed"]
         ids = {n: prompts_for(e,bench.make_pattern(e,n),8) for n in set(mixed)}
         plans = {}
@@ -61,8 +68,11 @@ def run(model_dir, bench):
                 plans[case,b,"stock"] = ("auto" if b == 1 else
                                           w.capture_index_plan(index_modes(sizes[:b]),fusion="both"))
                 plans[case,b,"tuned"] = "auto"
+                if singles_only:
+                    plans[case,b,"stock"] = single_plan(sizes[0],("v11","v14"))
         w.unpin()
         bench.record("scale_ready", reference=reference, kernel=w.batch_kernel, batch_long_index=variant, batch_index_min_tokens=threshold, reps=bench.REPS, steps=bench.STEPS,
+                     check_only=check_only, singles_only=singles_only,
                      kv=w.kv_stats(), end=now(), free_gib=torch.npu.mem_get_info()[0]/2**30)
         gold, outputs = {}, {}
 
@@ -107,9 +117,9 @@ def run(model_dir, bench):
                 raise RuntimeError("output differs")
 
         # Complete all short comparisons before starting the longer runs.
-        for long in ((False,) if reference else (False, True)):
+        for long in ((False,) if reference or check_only else (False, True)):
             for case,sizes,batches in scenes:
-                if long and case not in ("mixed","524288"):
+                if long and case not in (("262144","524288") if singles_only else ("mixed","524288")):
                     continue
                 prompts = [ids[n][i] for i,n in enumerate(sizes)]
                 start = now()
@@ -120,7 +130,7 @@ def run(model_dir, bench):
                 for arm in arms(0):
                     request(8,arm,0)
                 if long:
-                    for b in (SIZES if case == "mixed" else (8,)):
+                    for b in ((1,) if singles_only else SIZES if case == "mixed" else (8,)):
                         for arm in arms(1 if case == "mixed" else 2):
                             request(b,arm,1,32768)
                     continue
