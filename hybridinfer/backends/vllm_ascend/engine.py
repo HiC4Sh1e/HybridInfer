@@ -50,6 +50,7 @@ def engine_options(config):
                 gpu_memory_utilization=memory, enable_chunked_prefill=True,
                 enable_prefix_caching=prefix, swa_bounded_replay=False, block_size=128,
                 quantization="deepseek_v4_fp8", safetensors_load_strategy="prefetch",
+                engram_config=dict(cpu_offload=False),
                 async_scheduling=True, stream_interval=1, disable_log_stats=True,
                 per_request_spec_decode_metrics="summary",
                 speculative_config=dict(method="dspark", num_speculative_tokens=5),
@@ -188,13 +189,15 @@ def create(config):
         return SamplingParams(temperature=0., max_tokens=limit, ignore_eos=ignore,
                               detokenize=False, output_kind=RequestOutputKind.DELTA)
 
-    graph = CompilationConfig(cudagraph_mode=CUDAGraphMode.FULL_DECODE_ONLY)
+    graph = CompilationConfig(cudagraph_mode=CUDAGraphMode.FULL_DECODE_ONLY,
+                              decode_cudagraph_capture_request_sizes=[1])
     args = EngineArgs(**options, compilation_config=graph)
     engine = LLMEngine.from_engine_args(args, enable_multiprocessing=True)
     try:
         cfg = engine.vllm_config
         if (cfg.device_config.device_type != "npu" or cfg.parallel_config.tensor_parallel_size != 8
                 or cfg.scheduler_config.max_num_seqs != 1
+                or cfg.engram_config is None or cfg.engram_config.cpu_offload
                 or cfg.compilation_config.cudagraph_mode.decode_mode() != CUDAGraphMode.FULL
                 or cfg.additional_config.get("decode_backend") != "latency_specialized"
                 or cfg.speculative_config.method != "dspark" or cfg.speculative_config.num_speculative_tokens != 5):

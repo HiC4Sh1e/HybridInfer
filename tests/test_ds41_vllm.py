@@ -21,6 +21,7 @@ def core():
     e = Mock()
     e.vllm_config = NS(device_config=NS(device_type="npu"), parallel_config=NS(tensor_parallel_size=8),
                        scheduler_config=NS(max_num_seqs=1),
+                       engram_config=NS(cpu_offload=False),
                        compilation_config=NS(cudagraph_mode=NS(decode_mode=lambda: "FULL")),
                        additional_config=dict(decode_backend="latency_specialized"),
                        speculative_config=NS(method="dspark", num_speculative_tokens=5))
@@ -74,6 +75,8 @@ class Controller(unittest.TestCase):
         self.assertEqual(self.args.additional_config, dict(decode_backend="latency_specialized"))
         self.assertEqual(self.args.speculative_config, dict(method="dspark", num_speculative_tokens=5))
         self.assertFalse(self.args.trust_remote_code)
+        self.assertEqual(self.args.engram_config, {"cpu_offload": False})
+        self.assertEqual(self.args.compilation_config.decode_cudagraph_capture_request_sizes, [1])
         self.assertEqual(self.args.compilation_config.cudagraph_mode, "decode")
         spec = Mock()
         spec.to_dict.return_value = {"draft_acceptance_rate": .6}
@@ -127,6 +130,11 @@ class Controller(unittest.TestCase):
         e.add_request.assert_not_called()
 
     def test_bad_launch(self):
+        offload = core()
+        offload.vllm_config.engram_config.cpu_offload = True
+        with self.assertRaisesRegex(RuntimeError, "retain"):
+            self.launch(offload)
+        offload.engine_core.shutdown.assert_called_once()
         e = core()
         e.vllm_config.speculative_config.num_speculative_tokens = 4
         with self.assertRaisesRegex(RuntimeError, "retain"):

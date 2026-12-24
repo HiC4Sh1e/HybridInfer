@@ -100,7 +100,7 @@ if __name__ == "__main__":
 | `gpu_memory_utilization` | 0.90 | vLLM 的设备内存预算参数。原生后端的页池参数不适用 |
 | `trust_remote_code` | false | 只对已审查、确实需要执行自定义代码的检查点开启 |
 
-控制器强制 TP8，关闭 EP，使用 DSpark 5、`FULL_DECODE_ONLY`、`deepseek_v4_fp8` 和 128-token KV 块。LoRA、睡眠模式、微批和自适应验证均非此配置的一部分。不能在已有 HCCL 进程中再次启动。运行前端不要并发调用同一实例。
+控制器强制 TP8，关闭 EP，使用 DSpark 5、`FULL_DECODE_ONLY`、`deepseek_v4_fp8` 和 128-token KV 块。解码图只捕获请求数 1。显式设置 `engram_config.cpu_offload=False`，将表保留在设备内存。[核心库的默认配置](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/config/engram.py)启用主机卸载，而[专用 Engram 路径](https://github.com/HiC4Sh1e/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency/engram.py)拒绝带卸载池或 UVA 的表。LoRA、睡眠模式、微批和自适应验证均非此配置的一部分。不能在已有 HCCL 进程中再次启动。运行前端不要并发调用同一实例。
 
 HybridRSI 可通过 `hybridinfer:create` 启动工作进程。控制流示例如下，假设 HybridRSI 已安装。
 

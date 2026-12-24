@@ -19,10 +19,13 @@ def check(model_dir):
     def build(args, *, enable_multiprocessing):
         assert enable_multiprocessing and args.tensor_parallel_size == 8 and args.max_num_seqs == 1
         assert args.compilation_config.cudagraph_mode.decode_mode() == CUDAGraphMode.FULL
+        assert args.compilation_config.decode_cudagraph_capture_request_sizes == [1]
+        assert args.engram_config.cpu_offload is False
         engine.engine_core = Mock()
         engine.vllm_config = SimpleNamespace(
             device_config=SimpleNamespace(device_type="npu"),
             parallel_config=args, scheduler_config=args,
+            engram_config=args.engram_config,
             compilation_config=args.compilation_config, additional_config=args.additional_config,
             speculative_config=SimpleNamespace(**args.speculative_config))
         return engine
