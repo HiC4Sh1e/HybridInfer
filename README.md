@@ -1,5 +1,7 @@
 # HybridInfer
 
+**[缓存重建诊断、算子和组图对齐](benchmarks/DS41-CACHE-ALIGNMENT.md)**　固定独立进程首组答案，逐枚比较非重复中英文探针。附带原版与直调的页表、分层摘要和八卡采样方法。
+
 **[DeepSeek-V4.1 四组对照、每轮 ITL 与精度边界](benchmarks/DS41-FOUR-WAY.md)**　对比 TPOT41-Stock、TPOT41-Optimized、vLLM-Ascend-Stock 和 vLLM-Ascend-Direct。包含[插件最近六次提交及配套算子](benchmarks/DS41-TP8-COMMITS.md)。
 
 **[vLLM-Ascend 模型直调实验](docs/VLLM-ASCEND-MODEL.md)**　使用 `model="ds41", backend="vllm_ascend_model"`。HybridInfer 负责单请求分块预填、生成循环和 KV 页号，八个进程各自执行一次模型前向。单请求支持固定前缀、逐 token 和三层 DSpark 两种请求模式。[六档八卡对照与非重复提示上的精度限制](benchmarks/DS41-REPLAY.md)。[完整 vLLM 引擎](docs/VLLM-ASCEND.md)保留为独立对照。多批解码仍选择 `ascend950`。

@@ -53,7 +53,7 @@ class Controller(unittest.TestCase):
             "vllm.config.compilation": NS(CUDAGraphMode=NS(FULL_DECODE_ONLY="decode", FULL="FULL"),
                                           CompilationConfig=NS),
             "vllm.engine.arg_utils": NS(EngineArgs=NS),
-            "vllm.inputs": NS(tokens_input=lambda ids: dict(type="token", prompt_token_ids=ids)),
+            "vllm.inputs": NS(tokens_input=lambda ids, **kw: dict(type="token", prompt_token_ids=ids, **kw)),
             "vllm.sampling_params": NS(RequestOutputKind=NS(DELTA="delta"), SamplingParams=NS),
             "vllm.v1.engine.llm_engine": NS(LLMEngine=llm),
         }
@@ -64,6 +64,23 @@ class Controller(unittest.TestCase):
         self.args = llm.from_engine_args.call_args.args[0]
         self.assertTrue(llm.from_engine_args.call_args.kwargs["enable_multiprocessing"])
         return worker
+
+    def test_isolated_cache_namespace_preserves_prompt_and_never_resets(self):
+        e = core()
+        w = self.launch(e, enable_prefix_caching=True)
+        e.step.side_effect = [packet([4], reason="length"), packet([4], rid="hybrid-1", reason="length")]
+        request = dict(token_ids=[5, 7], max_new_tokens=1)
+        w.infer(request)
+        w.infer(dict(request, cache_salt="distinct"))
+        first, second = (call.args[1] for call in e.add_request.call_args_list)
+        self.assertNotIn("cache_salt", first)
+        self.assertEqual(second, dict(first, cache_salt="distinct"))
+        e.reset_prefix_cache.assert_not_called()
+        for bad in (False, "", 1):
+            with self.assertRaisesRegex(ValueError, "cache_salt"):
+                w.infer(dict(request, cache_salt=bad))
+        with self.assertRaisesRegex(ValueError, "cache_salt"):
+            self.launch(core()).infer(dict(request, cache_salt="disabled"))
 
     def test_profile_and_delivery(self):
         self.assertIn(("ds41", "vllm_ascend"), available_backends())

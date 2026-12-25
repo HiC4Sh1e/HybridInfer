@@ -5,8 +5,8 @@ import triton.language as tl
 
 
 @triton.jit
-def _prepare(packed, tables, sizes, ring, positions, slots, draft, history,
-             STRIDE: tl.constexpr, NOISE: tl.constexpr):
+def _prepare(packed, tables, sizes, ring, positions, slots, draft, history, seq,
+             STRIDE: tl.constexpr, NOISE: tl.constexpr, WRITE_SEQ: tl.constexpr):
     # Each group owns its aligned slot row. Read the live mapping at replay.
     g = tl.program_id(0)
     col = tl.arange(0, 16)
@@ -18,6 +18,8 @@ def _prepare(packed, tables, sizes, ring, positions, slots, draft, history,
     slot = block.to(tl.int64) * size + pos % size
     tl.store(slots + 16*g + col, tl.where(circular != 0, -1, slot), mask=col < 6)
     if g == 0:
+        if WRITE_SEQ:
+            tl.store(seq, tl.load(packed) + 6)
         tl.store(positions + col, pos.to(tl.int64), mask=col < 6)
         token = tl.load(packed + 1)
         tl.store(draft + col, tl.where(col == 0, token, NOISE), mask=col < 5)
@@ -39,15 +41,19 @@ def _select(peers, output):
     tl.store(output + row, token)
 
 
-def prepare(packed, pages, noise):
+def prepare(packed, pages, noise, *, stable=None):
     if packed.shape != (10,) or packed.dtype != torch.int32:
         raise ValueError("fused round requires three history rows")
-    pos = packed.new_empty(6, dtype=torch.int64)
-    slots = pages._aligned(6)
+    if stable is None:
+        pos = packed.new_empty(6, dtype=torch.int64)
+        slots = pages._aligned(6)
+        seq = packed  # unused for WRITE_SEQ=False
+    else:
+        pos, slots, seq = stable
     draft, history = packed.new_empty(5), packed.new_empty((1, 3))
     _prepare[(len(pages.groups),)](packed, pages._table, pages._sizes, pages._ring,
-                                    pos, slots, draft, history,
-                                    STRIDE=pages._table.stride(0), NOISE=noise)
+                                    pos, slots, draft, history, seq,
+                                    STRIDE=pages._table.stride(0), NOISE=noise, WRITE_SEQ=stable is not None)
     return pos, slots, draft, history
 
 

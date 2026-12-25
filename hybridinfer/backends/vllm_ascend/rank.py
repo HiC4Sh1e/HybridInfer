@@ -1,4 +1,6 @@
 """Ascend rank binding for the pinned vLLM 0.35.0 DS41 model, without an engine."""
+from contextlib import contextmanager
+from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
@@ -89,6 +91,67 @@ def _allocate(cfg, device, kv_bytes, draft=None):
     return cache, groups, pages
 
 
+class RoundMetadata:
+    """Bind vLLM 0.35's T6 replay plan and its deferred jobs to a single Direct graph.
+
+    The runner normally replays a captured target graph after updating inputs.
+    In Direct, the same Python function is itself run on warmup and capture.
+    run_build's hit only refreshes slot/sequence inputs. Its QLI and MQSMLA
+    tasks still have to be submitted, waited and joined *in* our graph.
+    """
+
+    def __init__(self, producer, stable):
+        self.producer, self.stable = producer, stable
+        self.plan = None
+        self.jobs = ()
+        self.builds = self.reused = 0
+
+    def run_build(self, fn, **kwargs):
+        worker = self.producer
+        cache = worker._replay_cache
+        if worker._tasks or worker.executor.submission_in_flight:
+            raise RuntimeError("T6 metadata producer has not retired")
+        if not self.stable:
+            # Never cache graph-local pointers from a transient preparation.
+            cache.reset()
+        metadata = worker.run_build(fn, **kwargs)
+        plan = cache._plan
+        self.builds += 1
+        if plan is not None and plan is self.plan:
+            if (plan.metadata is not metadata or worker._tasks or not self.jobs
+                    or worker.executor.submission_in_flight):
+                raise RuntimeError("unexpected T6 metadata replay state")
+            # Tasks close over the plan's stable inputs and persistent builder
+            # buffers. Only restore them on an identity match, never by shape.
+            worker._tasks = self.jobs
+            self.reused += 1
+        else:
+            if plan is not None and (plan.metadata is not metadata or not worker._tasks):
+                raise RuntimeError("unbound T6 metadata jobs")
+            self.plan = plan
+            self.jobs = tuple(worker._tasks) if plan is not None else ()
+        return metadata
+
+    def begin_forward(self):
+        self.producer.begin_forward()
+
+    def finish(self):
+        self.producer.finish()
+
+
+@contextmanager
+def _target_forward(producer):
+    """Join the producer even if a layer bypasses its metadata or fails."""
+    if producer is None:
+        yield
+        return
+    try:
+        producer.begin_forward()
+        yield
+    finally:
+        producer.finish()
+
+
 class RankTarget:
     backend = "vllm_ascend_model"
 
@@ -97,6 +160,9 @@ class RankTarget:
         self.model, self.cfg, self.cache, self.groups, self.pages = model, cfg, cache, groups, pages
         self.lookback_depth = model.token_lookback_depth
         self.paired_engram = None
+        self.target_metadata = None
+        self.prefill_metadata = None
+        self.full_decode_context = False
         self.pinned_round = False
         self.fused_round_io = False
         self.compiled_prefill = False
@@ -203,7 +269,7 @@ class RankTarget:
             return self.steps.run(phase, ids, positions, history, slots, logits)
         return self._execute(phase, ids, positions, history, start+ids.numel(), slots, logits)
 
-    def _execute(self, phase, ids, positions, history, end, slots, logits, *, graph_query=None):
+    def _execute(self, phase, ids, positions, history, end, slots, logits, *, graph_query=None, graph_seq=None):
         from vllm.config import set_current_vllm_config
         from vllm.config.compilation import CUDAGraphMode
         from vllm.forward_context import BatchDescriptor, set_forward_context
@@ -221,12 +287,24 @@ class RankTarget:
         q = graph_query if captured else query.to(ids.device)
         # In graph mode the host supplies only an upper bound. The actual
         # sequence length is derived on device from each step's positions.
-        seq = positions[-1:].int() + 1 if captured else torch.from_numpy(lengths).to(ids.device)
+        if graph_seq is not None:
+            if not captured or phase != "verify" or n != 6 or self.target_metadata is None:
+                raise ValueError("fixed metadata needs the T6 target producer")
+            seq = graph_seq
+        else:
+            seq = positions[-1:].int() + 1 if captured else torch.from_numpy(lengths).to(ids.device)
         cfg = self.draft.cfg if drafting else self.cfg
         with set_current_vllm_config(cfg):
             update_cos_sin(positions)
             state = build_attn_state(cfg, lengths, 1, scheduled, valid, self.cache)
-            meta = build_attn_metadata(
+            # Eager prefill and the captured T6 graph must not share fences
+            # or invalidate one another's replay plans. T5 owns neither.
+            producer = self.target_metadata if captured and phase == "verify" and n == 6 else None
+            if phase == "prefill" and not captured and n > 6:
+                producer = self.prefill_metadata
+            build = (partial(producer.run_build, build_attn_metadata)
+                     if producer is not None else build_attn_metadata)
+            meta = build(
                 attn_groups=self.draft.groups if drafting else self.groups,
                 kv_cache_config=self.cache, parallel_config=cfg.parallel_config,
                 num_reqs=1, num_actual_reqs=1, num_tokens=n, num_input_tokens=n, num_actual_tokens=n,
@@ -239,9 +317,11 @@ class RankTarget:
             # Use the stock variable-size backbone only on prefill. The two
             # static verification models keep their own T=5/6 graph executors.
             compile_chunk = self.compiled_prefill and phase == "prefill" and n > 6
-            desc = BatchDescriptor(num_tokens=n) if compile_chunk else None
+            full = self.full_decode_context and captured and phase in ("draft", "verify")
+            desc = BatchDescriptor(num_tokens=n) if compile_chunk or full else None
+            mode = CUDAGraphMode.FULL if full else CUDAGraphMode.NONE
             with set_forward_context(meta, cfg, num_tokens=n, slot_mapping=mapping, batch_descriptor=desc,
-                                     cudagraph_runtime_mode=CUDAGraphMode.NONE, skip_compiled=not compile_chunk):
+                                     cudagraph_runtime_mode=mode, skip_compiled=not compile_chunk):
                 if drafting:
                     if captured and self.sharded_heads:
                         from .heads import draft_forward
@@ -252,13 +332,14 @@ class RankTarget:
                     tokens, = self.graphs.get("draft", self._sample)(hidden, ids[:1])
                     return self._read(tokens)
                 try:
-                    if captured and phase == "verify" and self.paired_engram is not None:
-                        output = self.model(**self._paired_inputs(ids, positions, history, CUDAGraphMode.FULL))
-                    else:
-                        extra = self.model.prepare_engram_inputs(
-                            ids, positions, n, lookback_token_ids=history, query_start_loc=q,
-                            cg_mode=CUDAGraphMode.PIECEWISE if captured else CUDAGraphMode.NONE)
-                        output = self.model(input_ids=ids, positions=positions, lookback_token_ids=history, **extra)
+                    with _target_forward(producer):
+                        if captured and phase == "verify" and self.paired_engram is not None:
+                            output = self.model(**self._paired_inputs(ids, positions, history, CUDAGraphMode.FULL))
+                        else:
+                            extra = self.model.prepare_engram_inputs(
+                                ids, positions, n, lookback_token_ids=history, query_start_loc=q,
+                                cg_mode=CUDAGraphMode.PIECEWISE if captured else CUDAGraphMode.NONE)
+                            output = self.model(input_ids=ids, positions=positions, lookback_token_ids=history, **extra)
                 finally:
                     # PIECEWISE ran lookup on the capture stream itself. A
                     # stale auxiliary stream from prefill cannot join this graph.
@@ -316,12 +397,14 @@ class RankTarget:
         if hasattr(self.model, "close_shared_engram"):
             self.model.close_shared_engram()
         self.cfg.compilation_config.static_forward_context.clear()
+        self.target_metadata = self.prefill_metadata = None
         self.model = self.cfg = self.cache = self.groups = self.pages = None
 
 
 def load_target(cfg, kv_bytes, *, dspark=False, graphs=False, step_graphs=False, round_graph=False, context_graph=False,
                 sharded_heads=False, inline_context=False, paired_engram=False, pinned_round=False,
-                compiled_prefill=False, fused_round_io=False):
+                compiled_prefill=False, fused_round_io=False, target_metadata=False, full_decode_context=False,
+                stable_metadata=False, prefill_metadata=False):
     import torch.distributed as dist
     if not dist.is_initialized() or dist.get_backend() != "hccl" or dist.get_world_size() != 8:
         raise RuntimeError("initialize eight HCCL ranks and Ascend TP groups before loading the model")
@@ -368,6 +451,13 @@ def load_target(cfg, kv_bytes, *, dspark=False, graphs=False, step_graphs=False,
                                         "do_not_compile", True):
             raise ValueError("compiled_prefill requires a compilable DS41 backbone")
         target.compiled_prefill = compiled_prefill
+        if target_metadata or prefill_metadata:
+            from vllm_ascend.worker.device_metadata import TargetDeviceMetadata
+            if target_metadata:
+                target.target_metadata = RoundMetadata(TargetDeviceMetadata(), stable_metadata)
+            if prefill_metadata:
+                target.prefill_metadata = TargetDeviceMetadata()
+        target.full_decode_context = full_decode_context
         target.pinned_round = pinned_round
         target.fused_round_io = fused_round_io
         if paired_engram:
@@ -375,6 +465,8 @@ def load_target(cfg, kv_bytes, *, dspark=False, graphs=False, step_graphs=False,
             target.bind_paired_engram(TP8DeviceEngramRuntime.maybe_create(cfg, network, 1, device))
         target.set_step_graphs(step_graphs, joint=round_graph, context=context_graph, heads=sharded_heads,
                                inline=inline_context)
+        if stable_metadata:
+            target.steps.bind_metadata_inputs()
     eos = model.hf_text_config.eos_token_id
     return (target, cfg.scheduler_config.max_num_batched_tokens, [eos] if isinstance(eos, int) else (eos or ()))
 
@@ -383,9 +475,15 @@ def create(config):
     """Attach to a caller-initialized TP8 rank. No engine or process group is created here."""
     settings = {k: config.pop(k, False) for k in (
         "dspark", "graphs", "step_graphs", "round_graph", "context_graph", "sharded_heads", "inline_context",
-        "paired_engram", "pinned_round", "compiled_prefill", "fused_round_io")}
+        "paired_engram", "pinned_round", "compiled_prefill", "fused_round_io",
+        "target_metadata", "full_decode_context", "stable_metadata", "prefill_metadata")}
     if not all(type(value) is bool for value in settings.values()):
         raise ValueError("DSpark and graph options must be booleans")
+    if settings["stable_metadata"] and not all(settings[k] for k in
+            ("dspark", "target_metadata", "round_graph", "inline_context", "sharded_heads", "fused_round_io")):
+        raise ValueError("stable_metadata requires fused T6 inputs, sharded heads and the target producer")
+    if (settings["target_metadata"] or settings["full_decode_context"]) and not settings["dspark"]:
+        raise ValueError("target_metadata and full_decode_context require DSpark")
     if settings["fused_round_io"] and not settings["dspark"]:
         raise ValueError("fused_round_io requires dspark")
     if settings["pinned_round"] and not settings["dspark"]:

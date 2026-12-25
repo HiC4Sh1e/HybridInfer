@@ -17,7 +17,39 @@ def label(name):
     return name[:88]
 
 
-def reduce_rank(rows, rounds):
+def steady_intervals(events, rounds):
+    """Start-to-start intervals of identical T6 projections, in post-barrier nanoseconds."""
+    markers = [t for t, _, op in events if op.startswith("dsv41_mix_t6_aux_greedy")]
+    if len(markers) != rounds or rounds < 2 or any(x >= y for x,y in zip(markers, markers[1:])):
+        raise ValueError("expected one distinct T6 MIX projection per verification round")
+    spans = [(y-x)/1000 for x,y in zip(markers, markers[1:])]
+    start, stop = markers[0], markers[-1]
+    last = start
+    active = 0
+    ops, counts, gaps = defaultdict(int), defaultdict(int), defaultdict(int)
+    for t, end, op in events:
+        if start <= t < stop:
+            counts[op] += 1
+        if end <= start or t >= stop:
+            continue
+        t, end = max(t, start), min(end, stop)
+        if t > last:
+            gaps[op] += t-last
+        active += max(0, end-max(last, t))
+        ops[op] += end-t
+        last = max(end, last)
+    gaps["next_t6"] += stop-last
+    if active + sum(gaps.values()) != stop-start:
+        raise ValueError("steady-state interval coverage mismatch")
+    scale = 1000*(rounds-1)
+    return dict(intervals_us=spans, steady_us=(stop-start)/scale, steady_busy_us=active/scale,
+                steady_gap_us=(stop-start-active)/scale,
+                steady_op_us={k:v/scale for k,v in ops.items()},
+                steady_calls={k:v/(rounds-1) for k,v in counts.items()},
+                steady_gap_before_us={k:v/scale for k,v in gaps.items()})
+
+
+def reduce_rank(rows, rounds, *, steady=False):
     events = []
     for r in rows:
         op = r["OP Type"]
@@ -57,10 +89,11 @@ def reduce_rank(rows, rounds):
     return dict(span_us=span/scale, busy_us=active/scale, uncovered_us=(span-active)/scale,
                 tasks_per_round=len(events)/rounds,
                 op_us={k: v/scale for k,v in totals.items()},
-                gap_before_us={k: v/scale for k,v in gaps.items()})
+                gap_before_us={k: v/scale for k,v in gaps.items()},
+                **(steady_intervals(events, rounds) if steady else {}))
 
 
-def summarize(folder):
+def summarize(folder, *, steady=False):
     results = []
     records = [json.loads(line) for line in (folder/"results.jsonl").read_text().splitlines()]
     if records[-1]["event"] != "completed":
@@ -69,19 +102,33 @@ def summarize(folder):
         if record["event"] != "device_trace":
             continue
         n = record["length"]
-        steps = len(record["speculative_decoding"]["rounds"])
+        spec = record["speculative_decoding"]
+        if record["mode"] == "vllm":
+            steps = sum(spec["acceptance_histogram"])
+            if (steps != spec["num_spec_steps"] or record["sampling_sizes"] != [[128]+[6]*steps]*8
+                    or record["cached_tokens"] != n+1024-128):
+                raise ValueError("stock profile does not cover the expected calls")
+        else:
+            steps = len(spec["rounds"])
         if record["ranks"] != 8 or n in [r["length"] for r in results]:
             raise ValueError("expected one eight-rank trace per length")
         ranks = []
         for rank in range(8):
             csv_file, = (folder/f"device-{n}"/f"rank-{rank}").rglob("op_summary*.csv")
             with csv_file.open(encoding="utf-8-sig", newline="") as f:
-                ranks.append(reduce_rank(csv.DictReader(f), steps))
+                ranks.append(reduce_rank(csv.DictReader(f), steps, steady=steady))
         summary = dict(length=n, mode=record["mode"], rounds=steps,
                        max_span_us=round(max(r["span_us"] for r in ranks), 3))
         for key in ("span_us", "busy_us", "uncovered_us", "tasks_per_round"):
             summary[key] = round(mean(r[key] for r in ranks), 3)
-        for key in ("op_us", "gap_before_us"):
+        maps = ["op_us", "gap_before_us"]
+        if steady:
+            for key in ("steady_us", "steady_busy_us", "steady_gap_us"):
+                summary[key] = round(mean(r[key] for r in ranks), 3)
+            summary["intervals_us"] = [round(mean(interval), 3) for interval in
+                                        zip(*(r["intervals_us"] for r in ranks), strict=True)]
+            maps.extend(("steady_op_us", "steady_calls", "steady_gap_before_us"))
+        for key in maps:
             keys = set().union(*(r[key] for r in ranks))
             values = {k:round(mean(r[key].get(k, 0.) for r in ranks), 3) for k in keys}
             summary[key] = dict(sorted(values.items(), key=lambda x: (-x[1], x[0])))
@@ -94,4 +141,6 @@ def summarize(folder):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
-    print(json.dumps(summarize(parser.parse_args().capture), indent=2))
+    parser.add_argument("--steady", action="store_true", help="require one MIX T6 marker per verification")
+    args = parser.parse_args()
+    print(json.dumps(summarize(args.capture, steady=args.steady), indent=2))

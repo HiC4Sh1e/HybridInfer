@@ -26,6 +26,59 @@ class DeviceTimeline(TestCase):
         self.assertEqual(out["span_us"], 3)
         self.assertEqual(out["op_us"], {"foo": 3})
 
+    def test_steady_intervals_clip_crossing_work_and_keep_idle_time(self):
+        op = "dsv41_mix_t6_aux_greedy_aic32_v1_kernel"
+        rows = [task(1, 3, "hcom_allReduce_"), task(5,10,"prior"), task(10,3,op),
+                task(24,2,op), task(28,10,"next"), task(32,3,op)]
+        stats = reduce_rank(rows, 3, steady=True)
+        self.assertEqual(stats["intervals_us"], [14,8])
+        self.assertEqual(stats["steady_calls"][op], 1)
+        self.assertEqual(stats["steady_op_us"]["prior"], 2.5)
+        self.assertEqual(stats["steady_op_us"]["next"], 2)
+        self.assertEqual(stats["steady_busy_us"], 5.5)
+        self.assertEqual(stats["steady_gap_us"], 5.5)
+        with self.assertRaisesRegex(ValueError, "T6 MIX"):
+            reduce_rank(rows, 4, steady=True)
+
+    def test_profile_window_starts_after_first_token_and_stops_at_last_verify(self):
+        from benchmarks.ds41_stock_device import Window
+        from unittest.mock import Mock
+        from types import SimpleNamespace as NS
+
+        calls = []
+        runner = NS(sample=lambda hidden,batch,grammar: calls.append(batch.num_tokens))
+        original = runner.sample
+        capture = Mock()
+        capture.start.side_effect = lambda: calls.append("start")
+        capture.stop.side_effect = lambda: calls.append("stop")
+        hook = Window(runner, capture, lambda: calls.append("sync"))
+        for n in [128]+[6]*11:
+            runner.sample(None, NS(num_tokens=n), None)
+        self.assertEqual(hook.finish(), [128]+[6]*11)
+        self.assertIs(runner.sample, original)
+        self.assertEqual(calls, [128, "start", "sync"]+[6]*11+["stop"])
+        with self.assertRaisesRegex(RuntimeError, "unexpected prefill"):
+            hook = Window(runner, capture, lambda: None)
+            try:
+                runner.sample(None, NS(num_tokens=119), None)
+            finally:
+                hook.finish()
+        self.assertIs(runner.sample, original)
+
+    def test_async_speculative_call_after_last_delivery_is_outside_capture(self):
+        from benchmarks.ds41_stock_device import Window
+        from types import SimpleNamespace as NS
+        from unittest.mock import Mock
+
+        worker, capture = NS(sample=Mock()), Mock()
+        window = Window(worker, capture, Mock())
+        for count in [128]+[6]*11:
+            worker.sample(None, NS(num_tokens=count), None)
+        capture.stop.assert_called_once()
+        worker.sample(None, NS(num_tokens=6), None)
+        self.assertEqual(window.finish(), [128]+[6]*12)
+        capture.stop.assert_called_once()
+
     def test_no_alignment_barrier(self):
         with self.assertRaisesRegex(ValueError, "barrier"):
             reduce_rank([task(20, 20, "MatMul")], 1)

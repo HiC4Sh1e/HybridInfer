@@ -40,7 +40,15 @@ def run(args):
                   max_seq_len=capacity, prefill_chunk=args.chunk, enable_prefix_caching=not args.no_apc,
                   gpu_memory_utilization=args.memory, trust_remote_code=args.trust_remote_code)
     start = perf_counter()
-    if args.trace_parity or args.repeat_probes:
+    profile_lengths = getattr(args, "profile_lengths", ())
+    inspect = getattr(args, "trace_prefill", False)
+    if profile_lengths or inspect:
+        if __package__:
+            from .ds41_stock_device import profile_worker, device_trace, capture_prefill
+        else:
+            from ds41_stock_device import profile_worker, device_trace, capture_prefill
+        worker = profile_worker(config)
+    elif args.trace_parity or args.repeat_probes:
         if __package__:
             from .ds41_parity_trace import stock_worker, trace_probes
         else:
@@ -49,22 +57,43 @@ def run(args):
     else:
         worker = create(config)
     try:
+        info = {}
+        if inspect:
+            info, = [x for x in worker.engine.collective_rpc("ds41_cache_info") if x is not None]
         emit("loaded", startup_s=perf_counter()-start, profile=worker.profile, max_seq_len=capacity,
-             prefix_caching=worker.engine.vllm_config.cache_config.enable_prefix_caching)
+             memory=args.memory, chunk=args.chunk, trace_prefill=inspect,
+             prefix_caching=worker.engine.vllm_config.cache_config.enable_prefix_caching, **info)
         for n, (ids, gold) in samples.items():
             emit("prefix", length=n, full_input=digest(ids), reference=gold)
             # vLLM installs the prefix during an ordinary untimed warmup.
             # Report the engine's own hit count, including any alignment loss.
             for rep in range(args.repeats+1):
-                result = worker.infer(dict(token_ids=ids, max_new_tokens=64, ignore_eos=True))
+                req = dict(token_ids=ids, max_new_tokens=64, ignore_eos=True)
+                if inspect and n == 6144 and rep == 0:
+                    result, extra = capture_prefill(worker, req)
+                else:
+                    result, extra = worker.infer(req), {}
                 row = request_row(result, n, gold, rep)
-                emit("request", **row)
+                emit("request", **row, **extra)
                 if not row["ok"]:
                     raise RuntimeError("output differs from TPOT41-Stock")
             if n == 6144:
                 for suffix in alternate_suffixes(args.model_dir, ids[-128:]):
-                    trial = worker.infer(dict(token_ids=ids[:-128]+suffix, max_new_tokens=32, ignore_eos=True))
-                    emit("prompt_probe", **probe_result(ids, suffix, trial))
+                    req = dict(token_ids=ids[:-128]+suffix, max_new_tokens=32, ignore_eos=True)
+                    trial, extra = capture_prefill(worker, req) if inspect else (worker.infer(req), {})
+                    emit("prompt_probe", **probe_result(ids, suffix, trial), **extra)
+        # Complete and flush every unprofiled request before warming the profiler.
+        for n in sorted(profile_lengths, reverse=True):
+            ids, gold = samples[n]
+            # The small profiling pool can evict an earlier sliding-window
+            # prefix. Refresh it outside the capture and retain the evidence.
+            warm = worker.infer(dict(token_ids=ids, max_new_tokens=64, ignore_eos=True))
+            row = request_row(warm, n, gold, 0)
+            emit("profile_warmup", **row)
+            if not row["ok"]:
+                raise RuntimeError("profile warmup does not reproduce the repeated prompt")
+            folder = args.output.parent / f"device-{n}"
+            emit("device_trace", length=n, **device_trace(worker, ids, gold, folder))
         if args.check_boundaries:
             if __package__:
                 from .ds41_boundaries import probe_boundaries
@@ -115,7 +144,18 @@ if __name__ == "__main__":
     p.add_argument("--trace-parity", action="store_true", help="fingerprint untimed prefill and proposal rows")
     p.add_argument("--capacity", type=int, help="minimum model capacity for subset replays")
     p.add_argument("--repeat-probes", type=int, default=0, help="repeat full warmup and probes after APC resets")
+    p.add_argument("--trace-prefill", action="store_true",
+                   help="trace the cold 6K control and probes, excluding all timed repeats")
+    p.add_argument("--profile-lengths", nargs="+", type=int, default=[], choices=LENGTHS,
+                   help="separate eight-worker Level1 captures after normal measurements and probes")
     args = p.parse_args()
+    if args.trace_prefill and args.lengths[0] != 6144:
+        p.error("prefill traces require a clean 6K first case")
+    if (args.profile_lengths or args.trace_prefill) and (
+            args.trace_parity or args.repeat_probes or args.no_apc
+            or len(set(args.profile_lengths)) != len(args.profile_lengths)
+            or not set(args.profile_lengths).issubset(args.lengths)):
+        p.error("profiling needs measured APC cases without other worker trace extensions")
     if args.repeat_probes and (args.repeat_probes < 2 or args.no_apc or 6144 not in args.lengths):
         p.error("--repeat-probes needs APC, at least two replays and the 6K prompt")
     if args.trace_parity and not args.check_boundaries:

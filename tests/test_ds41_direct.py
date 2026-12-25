@@ -45,6 +45,61 @@ class Cache(TestCase):
         worker.unpin()
         self.assertEqual(pages.pinned, 0)
 
+    def test_new_cache_is_published_only_after_successful_cold_request(self):
+        from hybridinfer.models.ds41 import digest
+        from hybridinfer.models.ds41_single import DS41Single
+
+        pages = Pages([Group(128, 24), Group(128, 24, reach=128), Group(32, 1, True)],
+                      64, 3072, "cpu", self.zero, max_step=256)
+        fwd = Mock(return_value=[5])
+        target = SimpleNamespace(pages=pages, backend="direct", lookback_depth=3, forward=fwd)
+        worker = DS41Single(target, 256, ())
+        prompt = [2]*1536+[3]*128
+        cold = dict(token_ids=prompt, max_new_tokens=2)
+        for cut in (True, 1360, 1408, 1664):
+            with self.assertRaises(ValueError):
+                worker.prime(cold, cut)
+        with self.assertRaises(ValueError):
+            worker.prime(dict(cold, max_new_tokens=129), 1536)
+        self.assertEqual((pages.prefix, pages.pinned), (0,0))
+        result, key = worker.prime(cold, 1536)
+        self.assertEqual(key, digest([2]*1536))
+        self.assertEqual((result["token_ids"], result["cache_hits"]), ([5,5], [0]))
+        self.assertEqual(list(map(len, pages._snapshot)), [12,12,0])
+        self.assertEqual(pages.prefix, 1536)
+        seen = pages._snapshot
+        with self.assertRaises(ValueError):
+            worker.prime(cold, 1536)
+        req = dict(prefix_ids=[key], suffix_ids=[7]*93, max_new_tokens=1)
+        self.assertEqual(worker.infer(req)["cache_hits"], [1536])
+        self.assertEqual(fwd.call_args.args[3].tolist(), [[2,2,2]])
+        self.assertEqual(seen, pages._snapshot)
+        worker.unpin()
+        fwd.side_effect = RuntimeError("incomplete")
+        with self.assertRaisesRegex(RuntimeError, "incomplete"):
+            worker.prime(cold, 1536)
+        self.assertEqual((pages.prefix, pages.pinned, pages.live), (0,0,0))
+        self.assertIsNone(worker._key)
+
+    def test_metadata_joins_on_success_and_error(self):
+        from hybridinfer.backends.vllm_ascend.rank import _target_forward
+        owner = Mock()
+        with _target_forward(None):
+            self.assertEqual(owner.mock_calls, [])
+        with _target_forward(owner):
+            owner.begin_forward.assert_called_once()
+            owner.finish.assert_not_called()
+        owner.finish.assert_called_once()
+        with self.assertRaisesRegex(RuntimeError, "forward"), _target_forward(owner):
+            raise RuntimeError("forward")
+        owner.begin_forward.side_effect = ValueError("prepare")
+        with self.assertRaisesRegex(ValueError, "prepare"), _target_forward(owner):
+            self.fail("failed setup must not run the model")
+        self.assertEqual(owner.finish.call_count, 3)
+        for option in ("target_metadata", "full_decode_context"):
+            with self.assertRaisesRegex(ValueError, "DSpark"):
+                create(dict(ROUTE, **{option: True}))
+
     def test_group_offsets_and_ring_recycling(self):
         p = self.pages
         with p.reserve(10):

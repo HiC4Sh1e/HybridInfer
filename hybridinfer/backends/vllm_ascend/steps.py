@@ -60,6 +60,7 @@ class StepGraphs:
         self.rank = rank
         self.queries = {n: torch.tensor([0, n], dtype=torch.int32, device=rank.pages.device)
                         for n in (5, 6)}
+        self.stable_inputs = None
         self.offsets = torch.arange(6, dtype=torch.int64, device=rank.pages.device)
         self.noise = torch.full((4,), rank.draft.noise, dtype=torch.int32, device=rank.pages.device)
         self.graphs = {phase: TensorGraphs(op, 1, warm_on_caller=True)
@@ -67,6 +68,15 @@ class StepGraphs:
                                         ("round", self._round), ("round_heads", self._round),
                                         ("context", self._context))}
         self.graphs.update(inline=TokenExchange(self._round), inline_heads=TokenExchange(self._round))
+
+    def bind_metadata_inputs(self):
+        """Keep the producer cache key stable through warmup and graph capture."""
+        if (self.stable_inputs is not None or self.rank.pages.live
+                or any(g.entries for g in self.graphs.values())):
+            raise RuntimeError("bind metadata buffers once before graph capture")
+        pages = self.rank.pages
+        self.stable_inputs = (torch.empty(6, device=pages.device, dtype=torch.int64),
+                              pages._aligned(6), torch.empty(1, device=pages.device, dtype=torch.int32))
 
     def _context(self, positions, slots, *aux):
         # Repeated writes during capture touch only six already-committed
@@ -92,9 +102,16 @@ class StepGraphs:
         # A single host update drives both models. Only tensors derived from
         # this input or from stable, rank-owned tables may change on replay.
         depth = self.rank.lookback_depth
+        verify_kwargs = {}
+        if self.stable_inputs is not None:
+            if not (self.rank.inline_context and self.rank.sharded_heads and self.rank.fused_round_io
+                    and self.rank.target_metadata is not None):
+                raise RuntimeError("stable inputs require the fused target metadata graph")
+            verify_kwargs["graph_seq"] = self.stable_inputs[2]
         if self.rank.inline_context and self.rank.sharded_heads and self.rank.fused_round_io:
             from .triton_round import prepare
-            positions, slots, inputs, history = prepare(packed, self.rank.pages, self.rank.draft.noise)
+            positions, slots, inputs, history = prepare(
+                packed, self.rank.pages, self.rank.draft.noise, stable=self.stable_inputs)
             anchor = inputs[:1]
         else:
             positions = self.offsets + packed[:1].long()
@@ -110,7 +127,7 @@ class StepGraphs:
         proposals = torch.where(overrides >= 0, overrides, proposals)
         verification = torch.cat((anchor, proposals))
         predicted, *aux = self.rank._execute("verify", verification, positions, history, self.rank.pages.capacity,
-                                             slots, 6, graph_query=self.queries[6])
+                                             slots, 6, graph_query=self.queries[6], **verify_kwargs)
         tokens = torch.cat((proposals, predicted))
         if self.rank.inline_context:
             self.rank.store_candidates(positions, slots, *aux)

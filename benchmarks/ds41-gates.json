@@ -409,6 +409,98 @@
           "sha256": "232baa6ef620fa37413a85307b219ba9bd0f3e2b0939ef889a666bb0fa3d37ff"
         }
       ]
+    },
+    {
+      "name": "prime",
+      "hypothesis": "Run the cold prompt through decode before retaining only the closed input pages. Compare against the first stock process.",
+      "observations": [
+        {
+          "issue": "quality",
+          "cases": [
+            [
+              7040,
+              119,
+              12
+            ],
+            [
+              7040,
+              93,
+              9
+            ]
+          ],
+          "file": "ds41-cache-direct.jsonl.gz",
+          "sha256": "0ea1d9d93c69e762c84c8206b925f8e3f4e92e40f48aaf63d0b4b389d4d7bfc0"
+        }
+      ]
+    },
+    {
+      "name": "layout",
+      "hypothesis": "Hold the recorded source, ring and sliding-window tables constant for prefill and the first T6. Leave the actual Direct model in control of generation.",
+      "observations": [
+        {
+          "issue": "quality",
+          "cases": [
+            [
+              7040,
+              119,
+              14
+            ],
+            [
+              7040,
+              93,
+              9
+            ]
+          ],
+          "file": "ds41-layout-direct.jsonl.gz",
+          "sha256": "7d1a9d8b9196b19474a9f66060491ac1e3a32bc2dc2c5bf73636b8c7edc2519e"
+        }
+      ]
+    },
+    {
+      "name": "prefill-producer",
+      "hypothesis": "Build separate prefill metadata on the stock stream with the original scheduler tables. Compare before changing T6.",
+      "observations": [
+        {
+          "issue": "quality",
+          "cases": [
+            [
+              7040,
+              119,
+              14
+            ],
+            [
+              7040,
+              93,
+              9
+            ]
+          ],
+          "file": "ds41-source-direct.jsonl.gz",
+          "sha256": "0e663140184a21cec03ea5ca070c61889ae236fde7441e0e408b1de61c87ac77"
+        }
+      ]
+    },
+    {
+      "name": "stable-metadata",
+      "hypothesis": "Hold T6 addresses stable and submit deferred metadata tasks on the target producer. Check both fresh and resident probes independently of performance.",
+      "observations": [
+        {
+          "issue": "quality",
+          "cases": [
+            [
+              7040,
+              119,
+              12
+            ],
+            [
+              7040,
+              93,
+              9
+            ]
+          ],
+          "file": "ds41-profile-direct.jsonl.gz",
+          "sha256": "5c46c56d7b5df0743532c5595b7db8567af700f076481e8bd1aa257bd1cf06e1"
+        }
+      ]
     }
   ]
 }

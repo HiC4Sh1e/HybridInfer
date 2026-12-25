@@ -73,18 +73,25 @@ class Pages:
         return first - 1 - self.pinned, tuple(tables), copies, clear, contiguous
 
     @contextmanager
-    def reserve(self, end, *, reuse=False, pin=False, cache_tokens=None):
+    def reserve(self, end, *, reuse=False, pin=False, cache_tokens=None, prompt_length=None):
         if self.end:
             raise RuntimeError("KV pages already reserved")
         if not 0 < end <= self.capacity:
             raise ValueError("request exceeds model capacity")
         if (reuse and (not self.pinned or end <= self.prefix)) or (pin and (self.pinned or reuse)):
             raise ValueError("invalid pinned KV request")
+        if prompt_length is not None:
+            if (type(prompt_length) is not int or not 0 < prompt_length < end
+                    or type(cache_tokens) is not int or cache_tokens >= prompt_length):
+                raise ValueError("publishing a cold request requires a complete-page cut inside the prompt")
         if cache_tokens is not None:
-            if (not pin or type(cache_tokens) is not int or not 0 < cache_tokens <= end
-                    or cache_tokens % 128 or end - cache_tokens > min(128, self.max_step)
+            boundary = prompt_length if prompt_length is not None else end
+            # The decode reservation includes all speculative writes. Keep the
+            # prefix's final SWA window resident even at the maximum frontier.
+            if (not pin or type(cache_tokens) is not int or not 0 < cache_tokens <= boundary
+                    or cache_tokens % 128 or boundary - cache_tokens > 128 or end - cache_tokens > self.max_step
                     or any(cache_tokens % g.block_size for g in self.groups if not g.ring)):
-                raise ValueError("cache_tokens must select complete DS41 pages with at most 128 warmup rows")
+                raise ValueError("need whole pages, <=128 prompt tail rows and at most one chunk beyond the cut")
         count, tables, copies, clear, contiguous = self._plan(end, reuse)
         if copies and self.copy_block is None:
             raise RuntimeError("prefix needs a private tail or ring copy")
@@ -101,7 +108,7 @@ class Pages:
                 self.copy_block(*args)
             yield
             if pin:
-                if self.committed != end:
+                if self.committed < (end if prompt_length is None else prompt_length):
                     raise RuntimeError("cannot publish an incomplete prefix")
                 if cache_tokens is None:
                     self.pinned, self.prefix, self._snapshot = count, end, tables

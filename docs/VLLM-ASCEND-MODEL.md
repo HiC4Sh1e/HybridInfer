@@ -195,3 +195,53 @@ python -m benchmarks.ds41_stock_parity "$ENGINE/results.trace.jsonl" \
 若要在一份权重上隔离预热内容和编译影响，在直调命令中一起加入 `--compiled-prefill --compare-prefills --check-boundaries`。程序在正式测试后重新建前缀，比较常规或编译预填、直接装入 7040 个位置或计算 7168 个位置后仅发布前 7040 个位置这四种组合。原版可用 `--lengths 6144 --capacity 264192 --repeat-probes 3` 复测同一流程，末轮附加诊断。两种模式都用真实前向产生答案。
 
 使用 `ds41_step_screen` 检查直调方案时同时传 `--stock` 与 `--check-boundaries`。`repeat_screen_passed` 只代表性能。`eligible_with_boundaries` 要求性能、两条主探针和十条边界探针全部通过。缺少原版或边界证据时该值为假。即使通过，也只覆盖这批输入和固定运行配置。
+
+## 独立首请求和常驻缓存
+
+对齐原版与直调输出时，先使用刚启动的独立引擎。完整引擎打开 `enable_prefix_caching=True`。直调用 `prime`，在一个空闲、尚未固定前缀的 rank 上下文中执行。八个 rank 运行相同的请求。示例中的 `ids` 为 7,168 个实际输入 token，其中包含共同的 1,024 个系统位置。两组程序各自在自己的进程内运行。
+
+```python
+# 完整引擎。每个测试域在其所有请求中传递相同的 cache_salt。
+# 首次进程基准可以不传 cache_salt。
+def stock_case(worker, ids, suffixes, domain):
+    def infer(tokens, n):
+        return worker.infer(dict(token_ids=tokens, max_new_tokens=n, ignore_eos=True,
+                                 cache_salt=domain))
+    for expected in (0, *([7040]*5)):
+        result = infer(ids, 64)
+        if result["cache_hits"] != [expected]:
+            raise RuntimeError("意外的 APC 命中")
+    answers = [infer(ids[:7040] + suffix, 32) for suffix in suffixes]
+    if any(r["cache_hits"] != [7040] for r in answers):
+        raise RuntimeError("探针前缀不一致")
+    return answers
+```
+
+```python
+# 直调版，保留 HybridInfer 的调度和块表。
+def direct_case(worker, ids, suffixes):
+    cold, handle = worker.prime(dict(token_ids=ids, max_new_tokens=64, ignore_eos=True,
+                                     dspark=True), cache_tokens=7040)
+    if cold["cache_hits"] != [0]:
+        raise RuntimeError("冷请求非零命中")
+    def infer(suffix, n):
+        return worker.infer(dict(prefix_ids=[handle], suffix_ids=suffix, max_new_tokens=n,
+                                 ignore_eos=True, dspark=True))
+    for _ in range(5):
+        if infer(ids[7040:], 64)["cache_hits"] != [7040]:
+            raise RuntimeError("热请求前缀不一致")
+    answers = [infer(suffix, 32) for suffix in suffixes]
+    if any(r["cache_hits"] != [7040] for r in answers):
+        raise RuntimeError("探针前缀不一致")
+    return answers
+```
+
+检查两侧后缀命中数和完整答案，不要以相同的接受率代替 token 对照。新 `cache_salt` 隔离索引。为了复现首次进程的相同起点，仍需在新进程内独立建立缓存。正常精度测试不清空原有 APC。只在私有诊断引擎显式选择重建测试。
+
+`prime` 要求切点为 128 的正整数倍且对所有非环形组均闭合，剩余输入为 1 至 128 个位置。切点后的输入、输出预算和投机额外预留共计不能超过一个预填分块，防止滑窗覆盖切点附近的 KV。例如输入 7,168、输出 64、DSpark 预留 4 时，共 196 个位置。保持原有长输出服务路径不变。完整冷请求结束后才公开句柄，不含生成的 token。未完成预填或生成异常时不发布。要另外载入前缀，先在请求结束后调用 `unpin()`。
+
+`target_metadata=True` 在六行验证图接入原版元数据生产器。只在该图内提交和汇合，草稿与预填不借用目标的事件。`full_decode_context=True` 将手动捕获的草稿、目标前向标记为 FULL。两者默认关闭，需要 DSpark。
+
+可单独开启 `prefill_metadata=True`。它只为未捕获、超过六行的预填使用另一套生产流和事件，默认关闭。
+
+`stable_metadata=True` 默认关闭，要求开启 `target_metadata`、`round_graph`、`inline_context`、`sharded_heads` 和 `fused_round_io`。该选项让一张图在预热和捕获时使用同一套六行位置、槽位及序列长度缓冲区，Triton 每轮刷新内容。请分别建图验证，切换开关后不能沿用旧图。详细条件和诊断记录见[缓存与组图对照](../benchmarks/DS41-CACHE-ALIGNMENT.md)。

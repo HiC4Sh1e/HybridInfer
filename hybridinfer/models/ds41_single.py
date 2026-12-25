@@ -123,7 +123,19 @@ class DS41Single:
         with self._exclusive():
             return self._infer(request)
 
-    def _infer(self, request):
+    @torch.inference_mode()
+    def prime(self, request, cache_tokens):
+        """Run one real cold request before publishing its complete prompt pages.
+
+        This is deliberately separate from pin(): never reuse a previously
+        published prefix, nor expose a generated or speculative row as a hit.
+        """
+        with self._exclusive():
+            if self._prefix or "prefix_ids" in request or type(cache_tokens) is not int:
+                raise ValueError("prime requires a new prompt and an unused prefix slot")
+            return self._infer(request, cache_tokens=cache_tokens), self._key
+
+    def _infer(self, request, *, cache_tokens=None):
         reuse = "prefix_ids" in request
         fields = {"suffix_ids", "prefix_ids"} if reuse else {"token_ids"}
         if set(request) - fields - {"max_new_tokens", "ignore_eos", "dspark"}:
@@ -147,7 +159,9 @@ class DS41Single:
         accepted, corrected, rounds = 0, 0, []
         reason = "length"
         extra = 4 if speculative and limit > 1 else 0
-        with self._lease(length + limit + extra, reuse=reuse):
+        publish = (dict(pin=True, cache_tokens=cache_tokens, prompt_length=length)
+                   if cache_tokens is not None else {})
+        with self._lease(length + limit + extra, reuse=reuse, **publish):
             first = self._prefill(ids, hits)
             ids.append(first)
             result.append(first)
@@ -187,6 +201,9 @@ class DS41Single:
                 ids.extend(packet)
                 result.extend(packet)
                 deliveries.append((perf_counter_ns(), len(packet)))
+        if cache_tokens is not None:
+            self._prefix = ids[:cache_tokens]
+            self._key = digest(self._prefix)
         stats = delivery_stats(deliveries, start, perf_counter_ns(), len(result))
         stats.update(speculative_decoding=None, prefill_chunks=(length-hits+self.chunk-1)//self.chunk,
                      packets=[[(stamp-start)/1e6, n] for stamp, n in deliveries])

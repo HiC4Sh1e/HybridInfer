@@ -32,8 +32,11 @@ class VLLMAscendWorker:
         try:
             if not self.health():
                 raise RuntimeError("vLLM engine is closed or unhealthy")
-            if set(request) - {"token_ids", "max_new_tokens", "ignore_eos"}:
-                raise ValueError("expected token_ids, max_new_tokens and optional ignore_eos")
+            if set(request) - {"token_ids", "max_new_tokens", "ignore_eos", "cache_salt"}:
+                raise ValueError("expected token_ids, max_new_tokens and optional ignore_eos/cache_salt")
+            salt = request.get("cache_salt")
+            if salt is not None and (type(salt) is not str or not salt or not self.options.get("enable_prefix_caching")):
+                raise ValueError("cache_salt requires a nonempty string and prefix caching")
             ids = request.get("token_ids")
             nested = isinstance(ids, list) and len(ids) == 1 and isinstance(ids[0], list)
             if nested:
@@ -45,13 +48,13 @@ class VLLMAscendWorker:
                 raise ValueError("invalid max_new_tokens or ignore_eos")
             if len(ids) + limit > self.options["max_model_len"]:
                 raise ValueError("prompt plus output exceeds max_seq_len")
-            return self._run(list(ids), limit, ignore, nested)
+            return self._run(list(ids), limit, ignore, nested, salt)
         finally:
             self._lock.release()
 
-    def _run(self, ids, limit, ignore, nested):
+    def _run(self, ids, limit, ignore, nested, salt=None):
         engine = self.engine
-        prompt = self._tokens_input(ids)
+        prompt = self._tokens_input(ids) if salt is None else self._tokens_input(ids, cache_salt=salt)
         params = self._params(limit, ignore)
         rid = f"hybrid-{next(self._ids)}"
         output, deliveries = [], []

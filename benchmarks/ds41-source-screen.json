@@ -1,0 +1,2265 @@
+{
+  "stock_blocks": 10059,
+  "direct_blocks": 9279,
+  "after_clean": true,
+  "cases": {
+    "initial": {
+      "answers": [
+        {
+          "suffix": 119,
+          "digest": "2406798328565f9b78cae145cfcaa9962d52b3a75b7e8258caeeaaa38a47ccb0",
+          "rounds": 10,
+          "acceptance": 0.44,
+          "first_difference": 14
+        },
+        {
+          "suffix": 93,
+          "digest": "9bea9bb864c9bf885c645ad87467629d92a3a311043f6ec9e6774db464958504",
+          "rounds": 11,
+          "acceptance": 0.41818181818181815,
+          "first_difference": 9
+        }
+      ],
+      "vs_stock": {
+        "0": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 12,
+            "count": 12,
+            "positions": 12,
+            "tokens": 12,
+            "history": 12
+          },
+          "first_source_page_difference": {
+            "language_model.model.layers.2.self_attn.indexer.k_cache.0": null,
+            "language_model.model.layers.2.self_attn.indexer.k_cache.1": null,
+            "language_model.model.layers.2.self_attn.long_kv_cache.0": 12,
+            "language_model.model.layers.2.self_attn.swa_cache.0": null
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 44,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 44,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 48,
+              "first": "language_model.model.layers.2.self_attn.indexer.k_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 0,
+              "first_changed_chunk": {
+                "output": 1408
+              }
+            },
+            {
+              "layer": 3,
+              "start": 0,
+              "first_changed_chunk": {
+                "query": 1408,
+                "output": 1408
+              }
+            },
+            {
+              "layer": 2,
+              "start": 2048,
+              "first_changed_chunk": {
+                "output": 2048,
+                "ordered": 2688,
+                "sorted": 2688
+              }
+            },
+            {
+              "layer": 3,
+              "start": 2048,
+              "first_changed_chunk": {
+                "query": 2048,
+                "output": 2048,
+                "ordered": 2688,
+                "sorted": 2688
+              }
+            },
+            {
+              "layer": 2,
+              "start": 4096,
+              "first_changed_chunk": {
+                "output": 4096,
+                "ordered": 4480,
+                "sorted": 4480
+              }
+            },
+            {
+              "layer": 3,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 4096,
+                "output": 4096,
+                "ordered": 4480,
+                "sorted": 4480
+              }
+            },
+            {
+              "layer": 2,
+              "start": 6144,
+              "first_changed_chunk": {
+                "output": 6144,
+                "ordered": 6144,
+                "sorted": 6144
+              }
+            },
+            {
+              "layer": 3,
+              "start": 6144,
+              "first_changed_chunk": {
+                "query": 6144,
+                "output": 6144,
+                "ordered": 6144,
+                "sorted": 6144
+              }
+            }
+          ]
+        },
+        "6": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 8,
+            "count": 11,
+            "positions": 8,
+            "tokens": 6,
+            "history": 7
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 7040,
+              "first_changed_chunk": {
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            },
+            {
+              "layer": 3,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            }
+          ]
+        },
+        "7": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 5,
+            "count": 12,
+            "positions": 5,
+            "tokens": 5,
+            "history": 5
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 7040,
+              "first_changed_chunk": {
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            },
+            {
+              "layer": 3,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            }
+          ]
+        }
+      },
+      "vs_direct_initial": {
+        "0": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": null
+          },
+          "decode": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null
+          },
+          "first_source_page_difference": {
+            "language_model.model.layers.2.self_attn.indexer.k_cache.0": null,
+            "language_model.model.layers.2.self_attn.indexer.k_cache.1": null,
+            "language_model.model.layers.2.self_attn.long_kv_cache.0": null,
+            "language_model.model.layers.2.self_attn.swa_cache.0": null
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 0,
+              "first": null
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 0,
+              "first": null
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 0,
+              "first": null
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 0,
+              "first": null
+            }
+          ],
+          "attention": []
+        },
+        "6": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": null
+          },
+          "decode": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 0,
+              "first": null
+            }
+          ],
+          "attention": []
+        },
+        "7": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": null
+          },
+          "decode": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 0,
+              "first": null
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    "reverse": {
+      "answers": [
+        {
+          "suffix": 119,
+          "digest": "2d4d90cad6a535e045ab1397547fd132b672a90f16b37d330c9dff52f2acf25b",
+          "rounds": 16,
+          "acceptance": 0.1875,
+          "first_difference": 12
+        },
+        {
+          "suffix": 93,
+          "digest": "e9ecde011ff6577c8fa1e89043125824e0dc7671e02c2ba0779e45f04def567b",
+          "rounds": 11,
+          "acceptance": 0.36363636363636365,
+          "first_difference": null
+        }
+      ],
+      "vs_stock": {
+        "0": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": 1,
+            "slot_hash": 1,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 12,
+            "count": 12,
+            "positions": 12,
+            "tokens": 12,
+            "history": 12
+          },
+          "first_source_page_difference": {
+            "language_model.model.layers.2.self_attn.indexer.k_cache.0": null,
+            "language_model.model.layers.2.self_attn.indexer.k_cache.1": null,
+            "language_model.model.layers.2.self_attn.long_kv_cache.0": 5,
+            "language_model.model.layers.2.self_attn.swa_cache.0": 5
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 48,
+              "first": "language_model.model.layers.2.self_attn.indexer.k_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 1,
+              "start": 0,
+              "first_changed_chunk": {
+                "output": 512
+              }
+            },
+            {
+              "layer": 2,
+              "start": 0,
+              "first_changed_chunk": {
+                "query": 512,
+                "output": 512,
+                "operator_fields": [
+                  "swa_slots",
+                  "swa_table"
+                ]
+              }
+            },
+            {
+              "layer": 3,
+              "start": 0,
+              "first_changed_chunk": {
+                "query": 512,
+                "output": 512
+              }
+            },
+            {
+              "layer": 2,
+              "start": 2048,
+              "first_changed_chunk": {
+                "output": 2048,
+                "ordered": 2688,
+                "sorted": 2688
+              }
+            },
+            {
+              "layer": 3,
+              "start": 2048,
+              "first_changed_chunk": {
+                "query": 2048,
+                "output": 2048,
+                "ordered": 2688,
+                "sorted": 2688
+              }
+            },
+            {
+              "layer": 2,
+              "start": 4096,
+              "first_changed_chunk": {
+                "output": 4096,
+                "ordered": 4480,
+                "sorted": 4480
+              }
+            },
+            {
+              "layer": 3,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 4096,
+                "output": 4096,
+                "ordered": 4480,
+                "sorted": 4480
+              }
+            },
+            {
+              "layer": 2,
+              "start": 6144,
+              "first_changed_chunk": {
+                "output": 6144,
+                "ordered": 6144,
+                "sorted": 6144
+              }
+            },
+            {
+              "layer": 3,
+              "start": 6144,
+              "first_changed_chunk": {
+                "query": 6144,
+                "output": 6144,
+                "ordered": 6144,
+                "sorted": 6144
+              }
+            }
+          ]
+        },
+        "6": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 5,
+            "count": 12,
+            "positions": 5,
+            "tokens": 2,
+            "history": 5
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 7040,
+              "first_changed_chunk": {
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            },
+            {
+              "layer": 3,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            }
+          ]
+        },
+        "7": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 12,
+            "count": 12,
+            "positions": 12,
+            "tokens": 8,
+            "history": 12
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 7040,
+              "first_changed_chunk": {
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            },
+            {
+              "layer": 3,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            }
+          ]
+        }
+      },
+      "vs_direct_initial": {
+        "0": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": 1,
+            "slot_hash": 1,
+            "hidden": 1
+          },
+          "decode": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null
+          },
+          "first_source_page_difference": {
+            "language_model.model.layers.2.self_attn.indexer.k_cache.0": null,
+            "language_model.model.layers.2.self_attn.indexer.k_cache.1": null,
+            "language_model.model.layers.2.self_attn.long_kv_cache.0": 5,
+            "language_model.model.layers.2.self_attn.swa_cache.0": 5
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 45,
+              "first": "language_model.model.layers.5.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 39,
+              "first": "language_model.model.layers.9.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 1,
+              "start": 0,
+              "first_changed_chunk": {
+                "output": 512
+              }
+            },
+            {
+              "layer": 2,
+              "start": 0,
+              "first_changed_chunk": {
+                "query": 512,
+                "output": 512,
+                "operator_fields": [
+                  "swa_slots",
+                  "swa_table"
+                ]
+              }
+            },
+            {
+              "layer": 3,
+              "start": 0,
+              "first_changed_chunk": {
+                "query": 512,
+                "output": 512
+              }
+            },
+            {
+              "layer": 2,
+              "start": 2048,
+              "first_changed_chunk": {
+                "output": 2048
+              }
+            },
+            {
+              "layer": 3,
+              "start": 2048,
+              "first_changed_chunk": {
+                "query": 2048,
+                "output": 2048
+              }
+            },
+            {
+              "layer": 2,
+              "start": 4096,
+              "first_changed_chunk": {
+                "output": 5248
+              }
+            },
+            {
+              "layer": 3,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 5248,
+                "output": 4096
+              }
+            },
+            {
+              "layer": 2,
+              "start": 6144,
+              "first_changed_chunk": {
+                "output": 6144
+              }
+            },
+            {
+              "layer": 3,
+              "start": 6144,
+              "first_changed_chunk": {
+                "query": 6144,
+                "output": 6144
+              }
+            }
+          ]
+        },
+        "6": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 5,
+            "count": 11,
+            "positions": 5,
+            "tokens": 2,
+            "history": 5
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 42,
+              "first": "language_model.model.layers.8.self_attn.indexer.k_cache"
+            }
+          ],
+          "attention": []
+        },
+        "7": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 5,
+            "count": null,
+            "positions": 5,
+            "tokens": 5,
+            "history": 5
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 42,
+              "first": "language_model.model.layers.8.self_attn.indexer.k_cache"
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    "producer": {
+      "answers": [
+        {
+          "suffix": 119,
+          "digest": "2406798328565f9b78cae145cfcaa9962d52b3a75b7e8258caeeaaa38a47ccb0",
+          "rounds": 10,
+          "acceptance": 0.44,
+          "first_difference": 14
+        },
+        {
+          "suffix": 93,
+          "digest": "9bea9bb864c9bf885c645ad87467629d92a3a311043f6ec9e6774db464958504",
+          "rounds": 11,
+          "acceptance": 0.41818181818181815,
+          "first_difference": 9
+        }
+      ],
+      "vs_stock": {
+        "0": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 12,
+            "count": 12,
+            "positions": 12,
+            "tokens": 12,
+            "history": 12
+          },
+          "first_source_page_difference": {
+            "language_model.model.layers.2.self_attn.indexer.k_cache.0": null,
+            "language_model.model.layers.2.self_attn.indexer.k_cache.1": null,
+            "language_model.model.layers.2.self_attn.long_kv_cache.0": 12,
+            "language_model.model.layers.2.self_attn.swa_cache.0": null
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 48,
+              "first": "language_model.model.layers.2.self_attn.indexer.k_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 0,
+              "first_changed_chunk": {
+                "output": 1408
+              }
+            },
+            {
+              "layer": 3,
+              "start": 0,
+              "first_changed_chunk": {
+                "query": 1408,
+                "output": 1408
+              }
+            },
+            {
+              "layer": 2,
+              "start": 2048,
+              "first_changed_chunk": {
+                "output": 2048,
+                "ordered": 2688,
+                "sorted": 2688
+              }
+            },
+            {
+              "layer": 3,
+              "start": 2048,
+              "first_changed_chunk": {
+                "query": 2048,
+                "output": 2048,
+                "ordered": 2688,
+                "sorted": 2688
+              }
+            },
+            {
+              "layer": 2,
+              "start": 4096,
+              "first_changed_chunk": {
+                "output": 4096,
+                "ordered": 4480,
+                "sorted": 4480
+              }
+            },
+            {
+              "layer": 3,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 4096,
+                "output": 4096,
+                "ordered": 4480,
+                "sorted": 4480
+              }
+            },
+            {
+              "layer": 2,
+              "start": 6144,
+              "first_changed_chunk": {
+                "output": 6144,
+                "ordered": 6144,
+                "sorted": 6144
+              }
+            },
+            {
+              "layer": 3,
+              "start": 6144,
+              "first_changed_chunk": {
+                "query": 6144,
+                "output": 6144,
+                "ordered": 6144,
+                "sorted": 6144
+              }
+            }
+          ]
+        },
+        "6": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 8,
+            "count": 11,
+            "positions": 8,
+            "tokens": 6,
+            "history": 7
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 7040,
+              "first_changed_chunk": {
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            },
+            {
+              "layer": 3,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            }
+          ]
+        },
+        "7": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 5,
+            "count": 12,
+            "positions": 5,
+            "tokens": 5,
+            "history": 5
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 7040,
+              "first_changed_chunk": {
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            },
+            {
+              "layer": 3,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            }
+          ]
+        }
+      },
+      "vs_direct_initial": {
+        "0": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": null
+          },
+          "decode": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null
+          },
+          "first_source_page_difference": {
+            "language_model.model.layers.2.self_attn.indexer.k_cache.0": null,
+            "language_model.model.layers.2.self_attn.indexer.k_cache.1": null,
+            "language_model.model.layers.2.self_attn.long_kv_cache.0": null,
+            "language_model.model.layers.2.self_attn.swa_cache.0": null
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 3,
+              "first": "mtp.0.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 3,
+              "first": "mtp.0.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 3,
+              "first": "mtp.0.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 0,
+              "first": null
+            }
+          ],
+          "attention": []
+        },
+        "6": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": null
+          },
+          "decode": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 0,
+              "first": null
+            }
+          ],
+          "attention": []
+        },
+        "7": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": null,
+            "slot_hash": null,
+            "hidden": null
+          },
+          "decode": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 0,
+              "first": null
+            }
+          ],
+          "attention": []
+        }
+      }
+    },
+    "natural": {
+      "answers": [
+        {
+          "suffix": 119,
+          "digest": "be5359d5221d3427a09013b446d5daabfaabca7e6dee81cb8eacdf45a044d8a5",
+          "rounds": 14,
+          "acceptance": 0.24285714285714285,
+          "first_difference": 12
+        },
+        {
+          "suffix": 93,
+          "digest": "9bea9bb864c9bf885c645ad87467629d92a3a311043f6ec9e6774db464958504",
+          "rounds": 10,
+          "acceptance": 0.48,
+          "first_difference": 9
+        }
+      ],
+      "vs_stock": {
+        "0": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": 1,
+            "slot_hash": 1,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 6,
+            "count": 12,
+            "positions": 6,
+            "tokens": 5,
+            "history": 6
+          },
+          "first_source_page_difference": {
+            "language_model.model.layers.2.self_attn.indexer.k_cache.0": null,
+            "language_model.model.layers.2.self_attn.indexer.k_cache.1": null,
+            "language_model.model.layers.2.self_attn.long_kv_cache.0": 12,
+            "language_model.model.layers.2.self_attn.swa_cache.0": null
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 51,
+              "first": "language_model.model.layers.1.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 0,
+              "first_changed_chunk": {
+                "output": 1408,
+                "operator_fields": [
+                  "swa_slots",
+                  "swa_table"
+                ]
+              }
+            },
+            {
+              "layer": 3,
+              "start": 0,
+              "first_changed_chunk": {
+                "query": 1408,
+                "output": 1408
+              }
+            },
+            {
+              "layer": 0,
+              "start": 2048,
+              "first_changed_chunk": {
+                "output": 2432
+              }
+            },
+            {
+              "layer": 2,
+              "start": 2048,
+              "first_changed_chunk": {
+                "output": 2048,
+                "ordered": 2688,
+                "sorted": 2688
+              }
+            },
+            {
+              "layer": 3,
+              "start": 2048,
+              "first_changed_chunk": {
+                "query": 2048,
+                "output": 2048,
+                "ordered": 2688,
+                "sorted": 2688
+              }
+            },
+            {
+              "layer": 0,
+              "start": 4096,
+              "first_changed_chunk": {
+                "output": 4224
+              }
+            },
+            {
+              "layer": 1,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 4352,
+                "output": 4352
+              }
+            },
+            {
+              "layer": 2,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 4352,
+                "output": 4096,
+                "ordered": 4352,
+                "sorted": 4352
+              }
+            },
+            {
+              "layer": 3,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 4096,
+                "output": 4096,
+                "ordered": 4352,
+                "sorted": 4352
+              }
+            },
+            {
+              "layer": 0,
+              "start": 6144,
+              "first_changed_chunk": {
+                "output": 6144
+              }
+            },
+            {
+              "layer": 1,
+              "start": 6144,
+              "first_changed_chunk": {
+                "query": 6400,
+                "output": 6144
+              }
+            },
+            {
+              "layer": 2,
+              "start": 6144,
+              "first_changed_chunk": {
+                "query": 6144,
+                "output": 6144,
+                "ordered": 6144,
+                "sorted": 6144
+              }
+            },
+            {
+              "layer": 3,
+              "start": 6144,
+              "first_changed_chunk": {
+                "query": 6144,
+                "output": 6144,
+                "ordered": 6144,
+                "sorted": 6144
+              }
+            }
+          ]
+        },
+        "6": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": 1,
+            "slot_hash": 1,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 5,
+            "count": 12,
+            "positions": 5,
+            "tokens": 5,
+            "history": 5
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 0,
+              "start": 7040,
+              "first_changed_chunk": {
+                "output": 7040
+              }
+            },
+            {
+              "layer": 1,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040
+              }
+            },
+            {
+              "layer": 2,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            },
+            {
+              "layer": 3,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            }
+          ]
+        },
+        "7": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": 1,
+            "slot_hash": 1,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 3,
+            "count": 11,
+            "positions": 3,
+            "tokens": 1,
+            "history": 3
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 7040,
+              "first_changed_chunk": {
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            },
+            {
+              "layer": 3,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            }
+          ]
+        }
+      },
+      "vs_direct_initial": {
+        "0": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": 1,
+            "slot_hash": 1,
+            "hidden": 2
+          },
+          "decode": {
+            "start": 6,
+            "count": null,
+            "positions": 6,
+            "tokens": 5,
+            "history": 6
+          },
+          "first_source_page_difference": {
+            "language_model.model.layers.2.self_attn.indexer.k_cache.0": null,
+            "language_model.model.layers.2.self_attn.indexer.k_cache.1": null,
+            "language_model.model.layers.2.self_attn.long_kv_cache.0": null,
+            "language_model.model.layers.2.self_attn.swa_cache.0": null
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 3,
+              "first": "mtp.0.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 39,
+              "first": "language_model.model.layers.9.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 51,
+              "first": "language_model.model.layers.1.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 0,
+              "first_changed_chunk": {
+                "operator_fields": [
+                  "swa_slots",
+                  "swa_table"
+                ]
+              }
+            },
+            {
+              "layer": 0,
+              "start": 2048,
+              "first_changed_chunk": {
+                "output": 2432
+              }
+            },
+            {
+              "layer": 2,
+              "start": 2048,
+              "first_changed_chunk": {
+                "output": 2432
+              }
+            },
+            {
+              "layer": 3,
+              "start": 2048,
+              "first_changed_chunk": {
+                "output": 2432
+              }
+            },
+            {
+              "layer": 0,
+              "start": 4096,
+              "first_changed_chunk": {
+                "output": 4224
+              }
+            },
+            {
+              "layer": 1,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 4352,
+                "output": 4352
+              }
+            },
+            {
+              "layer": 2,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 4352,
+                "output": 4224,
+                "ordered": 4352,
+                "sorted": 4352
+              }
+            },
+            {
+              "layer": 3,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 4352,
+                "output": 4352,
+                "ordered": 4352,
+                "sorted": 4352
+              }
+            },
+            {
+              "layer": 0,
+              "start": 6144,
+              "first_changed_chunk": {
+                "output": 6144
+              }
+            },
+            {
+              "layer": 1,
+              "start": 6144,
+              "first_changed_chunk": {
+                "query": 6400,
+                "output": 6144
+              }
+            },
+            {
+              "layer": 2,
+              "start": 6144,
+              "first_changed_chunk": {
+                "query": 6144,
+                "output": 6144,
+                "ordered": 6144,
+                "sorted": 6144
+              }
+            },
+            {
+              "layer": 3,
+              "start": 6144,
+              "first_changed_chunk": {
+                "query": 6144,
+                "output": 6144,
+                "ordered": 6144,
+                "sorted": 6144
+              }
+            }
+          ]
+        },
+        "6": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": 1,
+            "slot_hash": 1,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 5,
+            "count": 11,
+            "positions": 5,
+            "tokens": 5,
+            "history": 5
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 0,
+              "start": 7040,
+              "first_changed_chunk": {
+                "output": 7040
+              }
+            },
+            {
+              "layer": 1,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040
+              }
+            },
+            {
+              "layer": 2,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            },
+            {
+              "layer": 3,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            }
+          ]
+        },
+        "7": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": 1,
+            "slot_hash": 1,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 3,
+            "count": 11,
+            "positions": 3,
+            "tokens": 1,
+            "history": 3
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 7040,
+              "first_changed_chunk": {
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            },
+            {
+              "layer": 3,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            }
+          ]
+        }
+      }
+    },
+    "alternate": {
+      "answers": [
+        {
+          "suffix": 119,
+          "digest": "2406798328565f9b78cae145cfcaa9962d52b3a75b7e8258caeeaaa38a47ccb0",
+          "rounds": 10,
+          "acceptance": 0.44,
+          "first_difference": 14
+        },
+        {
+          "suffix": 93,
+          "digest": "e9ecde011ff6577c8fa1e89043125824e0dc7671e02c2ba0779e45f04def567b",
+          "rounds": 10,
+          "acceptance": 0.42,
+          "first_difference": null
+        }
+      ],
+      "vs_stock": {
+        "0": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": 1,
+            "slot_hash": 1,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 12,
+            "count": 12,
+            "positions": 12,
+            "tokens": 12,
+            "history": 12
+          },
+          "first_source_page_difference": {
+            "language_model.model.layers.2.self_attn.indexer.k_cache.0": null,
+            "language_model.model.layers.2.self_attn.indexer.k_cache.1": null,
+            "language_model.model.layers.2.self_attn.long_kv_cache.0": 5,
+            "language_model.model.layers.2.self_attn.swa_cache.0": 5
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 44,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 44,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 48,
+              "first": "language_model.model.layers.2.self_attn.indexer.k_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 1,
+              "start": 0,
+              "first_changed_chunk": {
+                "output": 512
+              }
+            },
+            {
+              "layer": 2,
+              "start": 0,
+              "first_changed_chunk": {
+                "query": 512,
+                "output": 512,
+                "operator_fields": [
+                  "cmp_slots",
+                  "cmp_table",
+                  "index_slots",
+                  "swa_slots",
+                  "swa_table"
+                ]
+              }
+            },
+            {
+              "layer": 3,
+              "start": 0,
+              "first_changed_chunk": {
+                "query": 512,
+                "output": 512
+              }
+            },
+            {
+              "layer": 2,
+              "start": 2048,
+              "first_changed_chunk": {
+                "output": 2048,
+                "ordered": 2688,
+                "sorted": 2688
+              }
+            },
+            {
+              "layer": 3,
+              "start": 2048,
+              "first_changed_chunk": {
+                "query": 2048,
+                "output": 2048,
+                "ordered": 2688,
+                "sorted": 2688
+              }
+            },
+            {
+              "layer": 0,
+              "start": 4096,
+              "first_changed_chunk": {
+                "output": 4352
+              }
+            },
+            {
+              "layer": 1,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 4352,
+                "output": 4352
+              }
+            },
+            {
+              "layer": 2,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 4352,
+                "output": 4096,
+                "ordered": 4352,
+                "sorted": 4352
+              }
+            },
+            {
+              "layer": 3,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 4096,
+                "output": 4096,
+                "ordered": 4352,
+                "sorted": 4352
+              }
+            },
+            {
+              "layer": 0,
+              "start": 6144,
+              "first_changed_chunk": {
+                "output": 6144
+              }
+            },
+            {
+              "layer": 1,
+              "start": 6144,
+              "first_changed_chunk": {
+                "output": 6144
+              }
+            },
+            {
+              "layer": 2,
+              "start": 6144,
+              "first_changed_chunk": {
+                "query": 6144,
+                "output": 6144,
+                "ordered": 6144,
+                "sorted": 6144
+              }
+            },
+            {
+              "layer": 3,
+              "start": 6144,
+              "first_changed_chunk": {
+                "query": 6144,
+                "output": 6144,
+                "ordered": 6144,
+                "sorted": 6144
+              }
+            }
+          ]
+        },
+        "6": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": 1,
+            "slot_hash": 1,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 2,
+            "count": 11,
+            "positions": 2,
+            "tokens": 1,
+            "history": 2
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 7040,
+              "first_changed_chunk": {
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            },
+            {
+              "layer": 3,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            }
+          ]
+        },
+        "7": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": 1,
+            "slot_hash": 1,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 3,
+            "count": 11,
+            "positions": 3,
+            "tokens": 2,
+            "history": 3
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 7040,
+              "first_changed_chunk": {
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            },
+            {
+              "layer": 3,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            }
+          ]
+        }
+      },
+      "vs_direct_initial": {
+        "0": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": 1,
+            "slot_hash": 1,
+            "hidden": 1
+          },
+          "decode": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null
+          },
+          "first_source_page_difference": {
+            "language_model.model.layers.2.self_attn.indexer.k_cache.0": null,
+            "language_model.model.layers.2.self_attn.indexer.k_cache.1": null,
+            "language_model.model.layers.2.self_attn.long_kv_cache.0": 5,
+            "language_model.model.layers.2.self_attn.swa_cache.0": 5
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 44,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 44,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            },
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 1,
+              "start": 0,
+              "first_changed_chunk": {
+                "output": 512
+              }
+            },
+            {
+              "layer": 2,
+              "start": 0,
+              "first_changed_chunk": {
+                "query": 512,
+                "output": 512,
+                "operator_fields": [
+                  "cmp_slots",
+                  "cmp_table",
+                  "index_slots",
+                  "swa_slots",
+                  "swa_table"
+                ]
+              }
+            },
+            {
+              "layer": 3,
+              "start": 0,
+              "first_changed_chunk": {
+                "query": 512,
+                "output": 512
+              }
+            },
+            {
+              "layer": 2,
+              "start": 2048,
+              "first_changed_chunk": {
+                "output": 2048
+              }
+            },
+            {
+              "layer": 3,
+              "start": 2048,
+              "first_changed_chunk": {
+                "query": 2048,
+                "output": 2048
+              }
+            },
+            {
+              "layer": 0,
+              "start": 4096,
+              "first_changed_chunk": {
+                "output": 4352
+              }
+            },
+            {
+              "layer": 1,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 4352,
+                "output": 4352
+              }
+            },
+            {
+              "layer": 2,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 4352,
+                "output": 4096,
+                "ordered": 4352,
+                "sorted": 4352
+              }
+            },
+            {
+              "layer": 3,
+              "start": 4096,
+              "first_changed_chunk": {
+                "query": 4352,
+                "output": 4096,
+                "ordered": 4352,
+                "sorted": 4352
+              }
+            },
+            {
+              "layer": 0,
+              "start": 6144,
+              "first_changed_chunk": {
+                "output": 6144
+              }
+            },
+            {
+              "layer": 1,
+              "start": 6144,
+              "first_changed_chunk": {
+                "output": 6144
+              }
+            },
+            {
+              "layer": 2,
+              "start": 6144,
+              "first_changed_chunk": {
+                "query": 6144,
+                "output": 6144,
+                "ordered": 6144,
+                "sorted": 6144
+              }
+            },
+            {
+              "layer": 3,
+              "start": 6144,
+              "first_changed_chunk": {
+                "query": 6144,
+                "output": 6144,
+                "ordered": 6144,
+                "sorted": 6144
+              }
+            }
+          ]
+        },
+        "6": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": 1,
+            "slot_hash": 1,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 2,
+            "count": null,
+            "positions": 2,
+            "tokens": 1,
+            "history": 2
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 7040,
+              "first_changed_chunk": {
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            },
+            {
+              "layer": 3,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            }
+          ]
+        },
+        "7": {
+          "prefill": {
+            "start": null,
+            "count": null,
+            "positions": null,
+            "tokens": null,
+            "history": null,
+            "tables": 1,
+            "slot_hash": 1,
+            "hidden": 1
+          },
+          "decode": {
+            "start": 3,
+            "count": 11,
+            "positions": 3,
+            "tokens": 2,
+            "history": 3
+          },
+          "closed_pages": [
+            {
+              "comparable": 52,
+              "missing": 0,
+              "different": 47,
+              "first": "language_model.model.layers.3.self_attn.swa_cache"
+            }
+          ],
+          "attention": [
+            {
+              "layer": 2,
+              "start": 7040,
+              "first_changed_chunk": {
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            },
+            {
+              "layer": 3,
+              "start": 7040,
+              "first_changed_chunk": {
+                "query": 7040,
+                "output": 7040,
+                "ordered": 7040,
+                "sorted": 7040
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
