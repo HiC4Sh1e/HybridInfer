@@ -282,12 +282,16 @@ class PrefixKV:
             yield end, matched, anchor if end == total else None
 
 
-def open_engine(model_dir, capacity=CAPACITY):
+def open_engine(model_dir, capacity=CAPACITY, *, native_profile=None):
     if not dist.is_initialized() or dist.get_world_size() != 8 or dist.get_backend() != "hccl":
         raise RuntimeError("initialize eight HCCL ranks first")
     if not 17920 <= capacity <= SERVICE_CAPACITY or capacity % 2048 and capacity != 17920:
         raise ValueError("unsupported KV capacity")
     from engine import TPOTEngine
+    if native_profile is not None:
+        from .tpot41_profiles import startup
+        with startup(native_profile):
+            return TPOTEngine(str(model_dir), max_seq_len=capacity)
     from engine.megamla import validate_config
     from engine.checkpoint import load_config
     validate_config(load_config(model_dir, max_seq_len=capacity))

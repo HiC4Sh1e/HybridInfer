@@ -524,6 +524,8 @@ class DeepSeekBatch:
                           and all(6144 <= n <= 16384 or n >= 65536 for n in lengths)):
                         # An unregistered mix reuses the original V11 graph.
                         mode = "both_v11"
+            elif len(self.graphs) == 1 and (1, "tp8") in self.graphs:
+                mode = "tp8"
             else:
                 mode = single_plan(self.starts[0][0] - BASE,
                                    {m for size, m in self.graphs if size == 1})
@@ -685,10 +687,11 @@ def create(config):
     if use_graph and chunk != 128:
         raise ValueError("serving requires prefill_chunk=128 for graph prefill; "
                          "smaller graph widths are for offline diagnostics only")
-    mode = config.get("kv_mode", "pool")
+    native_profile = config.get("tpot41_profile")
+    mode = config.get("kv_mode", "contiguous" if native_profile else "pool")
     if mode not in ("contiguous", "paged", "pool"):
         raise ValueError("kv_mode must be pool, contiguous or paged")
-    slots = config.get("max_slots", 8)
+    slots = config.get("max_slots", 1 if native_profile else 8)
     if type(slots) is not int or slots not in SIZES:
         raise ValueError("max_slots must be 1, 2, 4 or 8")
     sizes = config.get("batch_sizes", tuple(b for b in SIZES if b <= slots))
@@ -703,16 +706,30 @@ def create(config):
         for flag in ("share_pages", "private_keys"):
             if type(config.get(flag, False)) is not bool:
                 raise ValueError(f"{flag} must be boolean")
-    capacity = config.get("max_seq_len", SERVICE_CAPACITY if mode == "pool" else CAPACITY)
+    default_capacity = SERVICE_CAPACITY if mode == "pool" else CAPACITY
+    capacity = config.get("max_seq_len", 524288 if native_profile else default_capacity)
     profiles = config.get("mixed_profiles", ())
     if not isinstance(profiles, (tuple, list)) or any(
             not isinstance(ns, (tuple, list)) or len(ns) == 1 or len(ns) not in sizes
             or any(type(n) is not int or not 0 < n <= capacity-BASE-8 for n in ns)
             for ns in profiles):
         raise ValueError("invalid mixed_profiles for the captured batch sizes")
-    e = open_engine(path, capacity)
+    if native_profile is not None:
+        from .tpot41_profiles import validate as validate_profile, verify as verify_profile
+        validate_profile(native_profile, config, sizes, mode, capacity)
+        e = open_engine(path, capacity, native_profile=native_profile)
+    else:
+        e = open_engine(path, capacity)
     pool = None
     try:
+        if native_profile is not None:
+            # The fused descriptors capture all layer addresses at initialization.
+            # Preserve those bindings, including each long KV bank.
+            from .ds41_prefill_graph import PrefillGraphs
+            verify_profile(e, native_profile)
+            cache = PrefixKV(e, model_identity(path), prefill_chunk=chunk,
+                             graphs=PrefillGraphs(e) if use_graph else None)
+            return DeepSeekBatch(e, cache, {"tp8": e.npu_graph}, sizes, batch_prefill=prefill_mode)
         if mode != "contiguous":
             from .ds41 import _capture
             pool = attach(e, page_mib=page, share=config.get("share_pages", True),

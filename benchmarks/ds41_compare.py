@@ -12,6 +12,7 @@ import torch
 import torch.distributed as dist
 
 from hybridinfer import create
+from hybridinfer.backends.ascend950.tpot41_profiles import PROFILES
 from hybridinfer.models.ds41 import BASE, digest
 from hybridinfer.core.timing import delivery_stats, round_timing
 if __package__:
@@ -59,6 +60,11 @@ def ranks(args):
         torch.npu.set_device(int(os.environ["LOCAL_RANK"]))
         dist.init_process_group("hccl")
         try:
+            if args.tpot41_profile:
+                yield dict(backend="ascend950", model_dir=args.model_dir, max_slots=1, batch_sizes=(1,),
+                           kv_mode="contiguous", prefill_graph=True, tpot41_profile=args.tpot41_profile,
+                           max_seq_len=max(524288, max(args.lengths)+2048))
+                return
             tuned = args.backend == "ascend950"
             yield dict(backend="ascend950", model_dir=args.model_dir, max_slots=1, batch_sizes=(1,),
                        prefill_graph=True, optimized=tuned, capture_reindex=False, fusion="none",
@@ -217,7 +223,15 @@ def run(args, setup):
     worker = create(dict(model="ds41", **setup))
     try:
         barrier()
-        emit("loaded", startup_s=(clock()-start)/1e9, paired_engram=args.paired_engram,
+        extra = {}
+        if args.tpot41_profile:
+            e = worker.engine
+            extra.update(tpot41_profile=args.tpot41_profile, target_40l=e._fuse_target_40l,
+                         draft_chain=e._fuse_draft_chain, verifier_seed=e._fuse_verifier_seed,
+                         draft_tail_input=e._fuse_draft_tail_input,
+                         row_split=getattr(e.fused_target_40l, "row_split", False),
+                         capacity=setup["max_seq_len"])
+        emit("loaded", startup_s=(clock()-start)/1e9, paired_engram=args.paired_engram, **extra,
              pinned_round=args.pinned_round, compiled_prefill=args.compiled_prefill,
              fused_round_io=args.fused_round_io, full_warmup=args.full_warmup, **memory())
         for length in args.lengths:
@@ -364,6 +378,8 @@ def main():
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--tpot41", type=Path, required=True)
     p.add_argument("--cache", type=Path)
+    p.add_argument("--tpot41-profile", choices=PROFILES,
+                   help="use one TPOT41 66e099a graph with its original contiguous KV pointers")
     p.add_argument("--lengths", type=int, nargs="+", choices=LENGTHS, default=LENGTHS)
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--profile-lengths", type=int, nargs="+", choices=LENGTHS, default=[],
@@ -403,6 +419,12 @@ def main():
     p.add_argument("--full-warmup", action="store_true", help="pin complete pages from a full warm prompt")
     p.add_argument("--compare-prefills", action="store_true", help="isolate chunk compilation and cache build shape")
     args = p.parse_args()
+    if args.tpot41_profile:
+        expected = "ascend950" if args.tpot41_profile == "five_rows" else "tp8"
+        if args.backend != expected:
+            p.error(f"{args.tpot41_profile} requires {expected}")
+        if 524288 in args.lengths and expected == "tp8":
+            p.error("stock capacity includes the 1024-token system prefix and decode space")
     if args.compare_prefills and not (args.check_boundaries and args.compiled_prefill):
         p.error("--compare-prefills needs --check-boundaries --compiled-prefill")
     if args.full_warmup and args.backend != "direct":

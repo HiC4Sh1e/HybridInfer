@@ -1,5 +1,7 @@
 # HybridInfer
 
+**[TPOT41 五核更新、每轮 ITL 与分摊复测](benchmarks/DS41-TPOT41-UPDATE.md)**　单请求使用 `tpot41_profile="five"` 选择本地五核图。长序列实验用 `five_rows`。附 6K 至 256K 独立对照、至 512K 的同进程交替测试和默认配置的输出限制。
+
 **[缓存重建诊断、算子和组图对齐](benchmarks/DS41-CACHE-ALIGNMENT.md)**　固定独立进程首组答案，逐枚比较非重复中英文探针。附带原版与直调的页表、分层摘要和八卡采样方法。
 
 **[DeepSeek-V4.1 四组对照、每轮 ITL 与精度边界](benchmarks/DS41-FOUR-WAY.md)**　对比 TPOT41-Stock、TPOT41-Optimized、vLLM-Ascend-Stock 和 vLLM-Ascend-Direct。包含[插件最近六次提交及配套算子](benchmarks/DS41-TP8-COMMITS.md)。
