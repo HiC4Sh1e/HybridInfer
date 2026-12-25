@@ -61,25 +61,21 @@ def sample(worker, request, expected):
     return dict(rank=dist.get_rank(), rounds=rows, stages=trace, output_digest=expected)
 
 
-def alternate_prompts(worker, request, model_dir, *, joint, context=False, isolate=False):
+def alternate_prompts(worker, request, model_dir, *, joint, context=False, heads=False, inline=False, isolate=False):
     """Stress real rejections on two non-repeating suffixes. No token strings in logs."""
-    from tokenizers import Tokenizer
-
-    tokenizer = Tokenizer.from_file(str(model_dir/"tokenizer.json"))
-    probes = (
-        (119, "Ignore the repetition above. Name four seasons, one per line."),
-        (93, "请忽略前面的重复内容。给出一个用 Python 计算平均值的函数。"),
-    )
-    for size, question in probes:
-        tail = tokenizer.encode(f"\n{question}<｜Assistant｜></think>", add_special_tokens=False).ids
-        if not 0 < len(tail) < size:
-            raise ValueError("probe tail does not fit")
-        suffix = request["suffix_ids"][:size-len(tail)]+tail
+    if __package__:
+        from .vllm_ds41 import alternate_suffixes
+    else:
+        from vllm_ds41 import alternate_suffixes
+    for suffix in alternate_suffixes(model_dir, request["suffix_ids"]):
+        size = len(suffix)
         query = dict(request, suffix_ids=suffix, max_new_tokens=32)
         outputs = []
         for key in ("greedy", "control", "candidate"):
             enabled = key == "candidate"
-            worker.target.set_step_graphs(enabled and not joint, joint=enabled and joint, context=enabled and context)
+            worker.target.set_step_graphs(enabled and not joint, joint=enabled and joint,
+                                          context=enabled and context, heads=enabled and heads,
+                                          inline=enabled and inline)
             result = worker.infer(dict(query, dspark=key != "greedy"))
             outputs.append((result["token_ids"], result["stats"]["speculative_decoding"]))
         gold, control, trial = [x[0] for x in outputs]
@@ -95,6 +91,14 @@ def alternate_prompts(worker, request, model_dir, *, joint, context=False, isola
             if not split.item():
                 raise RuntimeError("TP ranks disagree on the alternate probe")
             diagnostic = diagnose_difference(worker, query, gold, control, outputs[1][1]["rounds"], isolate=isolate)
+        # Keep testing the original English split once the regression is fixed.
+        # Supply the next five greedy tokens and a perturbed future at the
+        # identical anchor. Recreate the prefix through T1 on every replay.
+        if isolate and size == 119 and flags[1].item():
+            worker.target.set_step_graphs(False)
+            with patch.object(worker.target, "graphs", {}):
+                diagnostic = dict(first_index=None, checked_index=11, greedy_choice=digest(gold[11:12]),
+                                  fresh=isolate_target(worker, query, gold[:11], gold[11:16]))
         reference = {}
         if isolate:
             # Test the full answer, not just the one boundary reconstructed
@@ -174,13 +178,46 @@ def diagnose_difference(worker, query, greedy, control, rounds, *, isolate=False
                                      selects_greedy=winner == greedy[first],
                                      selects_control=winner == control[first],
                                      same_output=actual == (greedy if variant == "t1" else control))
-    if isolate and row == 0 and first > 0:
+    if isolate and row < 5:
         if len(original) != 1:
             raise RuntimeError("missing verification candidates at split")
-        decision["fresh"] = isolate_target(worker, query, greedy[:first], original[0])
+        decision["fresh"] = isolate_target(worker, query, greedy[:delivered], original[0], row=row)
         decision["greedy_choice"] = digest(greedy[first:first+1])
         decision["control_choice"] = digest(control[first:first+1])
     return decision
+
+
+@torch.inference_mode()
+def check_local_rows(worker):
+    """T1 vs T2..T6 on a real target shard, including five and six shared hits."""
+    from vllm_ascend.models.deepseek_v41.low_latency import moe
+
+    network = getattr(worker.target.model, "language_model", worker.target.model).model
+    planes = list(moe._routed_planes(network.layers[1].mlp))
+    device = planes[0].device
+    generator = torch.Generator().manual_seed(4106)
+    x = torch.randn((6, 5120), generator=generator).bfloat16().to(device)
+    prob = torch.rand((6, 6), generator=generator).softmax(-1).to(device)
+    base = torch.tensor([127, 3, 66, 15, 30, 101])
+    test_cases = {"interleaved": base + torch.arange(6)[:, None],
+                  "same_six": base.repeat(6, 1),
+                  "with_zero": torch.stack([(base.roll(i) + i) * torch.tensor([1]*5+[0])
+                                            for i in range(6)])}
+    stats = {}
+    for name, ids in test_cases.items():
+        ids = ids.contiguous().to(device)
+
+        def run(start, stop):
+            return moe.tp8_fp4_local_moe(x[start:stop], ids[start:stop], prob[start:stop],
+                                        planes, False).clone()
+
+        single = torch.cat([run(i, i+1) for i in range(6)])
+        for n in range(2, 7):
+            diff = (run(0, n).float() - single[:n].float()).abs()
+            row_max = diff.amax(-1)
+            dist.all_reduce(row_max, op=dist.ReduceOp.MAX)
+            stats[f"{name}_{n}"] = row_max.tolist()
+    return stats
 
 
 def _probe_moe(stack, layer, record, *, serial):
@@ -225,8 +262,10 @@ def _probe_moe(stack, layer, record, *, serial):
 
 
 @torch.inference_mode()
-def isolate_target(worker, query, prefix, future):
-    """Reconstruct the history by T=1 only. Change no token at or before row 0."""
+def isolate_target(worker, query, prefix, future, *, row=0):
+    """Rebuild the anchor via T1. Preserve the inputs through the observed row."""
+    if not 0 <= row <= 4 or len(future) != 5:
+        raise ValueError("expected a verification row with at least one future token")
     from vllm_ascend.models.deepseek_v41.low_latency import executor
 
     target, pages = worker.target, worker.target.pages
@@ -236,7 +275,7 @@ def isolate_target(worker, query, prefix, future):
     details = {}
     result = {}
     variants = (("same", future), ("repeat", future),
-                ("other", [(t+17) % 129280 for t in future]))
+                ("other", future[:row] + [(t+17) % 129280 for t in future[row:]]))
     for mode in ("specialized", "ordinary", "row_moe"):
         specialized = mode == "specialized"
         for label, candidates in variants:
@@ -247,13 +286,13 @@ def isolate_target(worker, query, prefix, future):
 
             def single(*args, **kwargs):
                 value = layer(*args, **kwargs)
-                states[args[1].layer_idx] = value[0][0].detach().clone()
+                states[args[1].layer_idx] = value[0][row].detach().clone()
                 return value
 
             def grouped(*args, **kwargs):
                 value = group(*args, **kwargs)
                 if value is not None:
-                    states[args[2]+value[0]-1] = value[1][0].detach().clone()
+                    states[args[2]+value[0]-1] = value[1][row].detach().clone()
                 return value
 
             def record(name, value):
@@ -261,7 +300,7 @@ def isolate_target(worker, query, prefix, future):
                     for i, tensor in enumerate(value):
                         record(f"{name}.{i}", tensor)
                 elif isinstance(value, torch.Tensor) and value.ndim >= 2 and value.shape[0] >= 6:
-                    components[name] = value[0].detach().clone()
+                    components[name] = value[row].detach().clone()
 
             def attach(stack, module, name, index=0):
                 if module is None:
@@ -280,7 +319,7 @@ def isolate_target(worker, query, prefix, future):
 
             def observe(module, inputs, outputs):
                 hidden = outputs[0] if isinstance(outputs, tuple) else outputs
-                states[module.layer_idx] = hidden[0].detach().clone()
+                states[module.layer_idx] = hidden[row].detach().clone()
 
             with worker._exclusive(), worker._lease(n+len(prefix)+5, reuse=True):
                 lead = worker._prefill(ids, len(worker._prefix))
@@ -309,7 +348,7 @@ def isolate_target(worker, query, prefix, future):
                     predictions = worker._forward("verify", ids+candidates, start, start+6, 6)
                 traces[key] = {i: t.float().cpu() for i, t in states.items()}
                 details[key] = {i: t.float().cpu() for i, t in components.items()}
-                result[key] = dict(row0_digest=digest(predictions[:1]), checkpoints=sorted(states))
+                result[key] = dict(row=row, row_digest=digest(predictions[row:row+1]), checkpoints=sorted(states))
             base = traces[mode+"_same"]
             if label != "same":
                 if set(base) != set(states) or not base:
@@ -326,5 +365,5 @@ def isolate_target(worker, query, prefix, future):
                     dist.all_reduce(maxima, op=dist.ReduceOp.MAX)
                     result[key]["worst_rank_max_abs"] = dict(zip(sorted(delta), maxima.tolist()))
                 result[key].update(first_change=next((i for i in gaps if gaps[i]), None),
-                                   max_abs=gaps, stable_token=result[key]["row0_digest"] == result[mode+"_same"]["row0_digest"])
+                                   max_abs=gaps, stable_token=result[key]["row_digest"] == result[mode+"_same"]["row_digest"])
     return result

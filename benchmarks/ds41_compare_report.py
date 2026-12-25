@@ -12,7 +12,9 @@ def summarize(paths, repeats=3):
     if repeats < 1:
         raise ValueError("positive repeat count required")
     buckets, inputs, outputs = defaultdict(list), {}, {}
-    modes = {"direct": {"greedy", "dspark", "greedy_graph", "dspark_graph", "dspark_step_graph", "dspark_round_graph", "dspark_context_graph"},
+    modes = {"direct": {"greedy", "dspark", "greedy_graph", "dspark_graph", "dspark_step_graph",
+                        "dspark_round_graph", "dspark_context_graph", "dspark_heads_graph",
+                        "dspark_inline_graph", "dspark_inline_heads_graph"},
              "tp8": {"tp8"}, "ascend950": {"ascend950"}}
     for path in paths:
         installed = set()
@@ -49,6 +51,12 @@ def summarize(paths, repeats=3):
                     engines = ("round",)
                 if mode == "dspark_context_graph":
                     engines = ("round", "context")
+                if mode == "dspark_heads_graph":
+                    engines = ("round_heads", "context")
+                if mode == "dspark_inline_graph":
+                    engines = ("inline",)
+                if mode == "dspark_inline_heads_graph":
+                    engines = ("inline_heads",)
                 for engine in engines:
                     g = row["graph"][engine]
                     if g["captures"] < 1 or g["replays"] <= g["captures"] or g["eager"]:
@@ -75,8 +83,10 @@ def summarize(paths, repeats=3):
         proposed = sum(s["draft_tokens"] for s in spec)
         accepted = sum(s["accepted_tokens"] for s in spec)
         tpot = mean(r["tpot_ms"] for r in timed)
+        rounds = sum(len((r["speculative_decoding"] or {}).get("rounds", r["packets"][1:])) for r in timed)
         metrics[n, mode] = dict(
             length=n, mode=mode, n=repeats, hit_rate=(n-128)/n, ttft_ms=mean(r["ttft_ms"] for r in timed),
+            itl_ms=sum(gaps)/rounds, tokens_per_round=len(itl)/rounds,
             tpot_ms=tpot, decode_tps=1000/tpot, e2e_tps=64000/mean(r["elapsed_ms"] for r in timed),
             itl_p50_ms=itl[ceil(len(itl)*.5)-1], itl_p95_ms=itl[ceil(len(itl)*.95)-1],
             itl_p99_ms=itl[ceil(len(itl)*.99)-1], packet_ms=mean(gaps),

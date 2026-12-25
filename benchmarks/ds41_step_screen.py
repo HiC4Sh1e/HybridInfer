@@ -20,13 +20,25 @@ def validated_pairs(rows, lengths, repeats, reference):
     """Use the actual log order, never manufacture an A/B order from two runs."""
     if len(set(lengths)) != len(lengths) or not lengths or repeats < 3:
         raise ValueError("expected distinct lengths and at least three pairs")
-    joint = any(r.get("mode") == "dspark_round_graph" for r in rows)
-    modes = ("dspark_graph", "dspark_round_graph" if joint else "dspark_step_graph")
-    keys = ("round",) if joint else ("draft_step", "verify_step")
-    context = any(r.get("mode") == "dspark_context_graph" for r in rows)
-    if context:
-        modes = ("dspark_round_graph", "dspark_context_graph")
-        keys = ("context",)
+    # Check both alternating order and the count of replays actually spent
+    # in each graph. Separate context replay runs only for full commits.
+    arms = {r["mode"] for r in rows if r["event"] == "request"}
+    candidates = (
+        ("dspark_graph", "dspark_step_graph"),
+        ("dspark_graph", "dspark_round_graph"),
+        ("dspark_round_graph", "dspark_context_graph"),
+        ("dspark_context_graph", "dspark_heads_graph"),
+        ("dspark_context_graph", "dspark_inline_graph"),
+        ("dspark_heads_graph", "dspark_inline_heads_graph"),
+    )
+    modes, = (pair for pair in candidates if set(pair) == arms)
+    used = {
+        "dspark_graph": (), "dspark_step_graph": ("draft_step", "verify_step"),
+        "dspark_round_graph": ("round",), "dspark_context_graph": ("round", "context"),
+        "dspark_heads_graph": ("round_heads", "context"), "dspark_inline_graph": ("inline",),
+        "dspark_inline_heads_graph": ("inline_heads",),
+    }
+    keys = set(used[modes[0]] + used[modes[1]])
     pairs = [[dict(model="DeepSeek-V4.1-Flash-1017", device="Ascend 950DT", topology="TP8",
                    accuracy=1, passed=True, rep=i, results=[]) for _ in modes] for i in range(repeats)]
     index = 0
@@ -69,16 +81,15 @@ def validated_pairs(rows, lengths, repeats, reference):
                     cursor += k
                     gaps.extend([u-t]+[0.]*(k-1))
                 if delivered != 64 or not isclose(sorted(gaps)[59], r["itl_p95_ms"], abs_tol=1e-6):
-                    raise ValueError("incomplete delivery or incorrect ITL")
+                    raise ValueError("incomplete delivery or incorrect token gap percentile")
                 graph = r["graph"]
                 if previous is not None:
                     for key in keys:
                         before = previous.get(key, {}).get("replays", 0)
-                        calls = sum(k == 6 for _, _, k in rounds) if context else len(rounds)
-                        if graph[key]["replays"]-before != arm*calls:
+                        calls = sum(k == 6 for _, _, k in rounds) if key == "context" else len(rounds)
+                        wanted = calls if key in used[r["mode"]] else 0
+                        if graph[key]["replays"]-before != wanted:
                             raise ValueError("step graph was not used by the intended arm")
-                    if context and graph["round"]["replays"]-previous["round"]["replays"] != len(rounds):
-                        raise ValueError("joint round was skipped")
                 previous = graph
                 if not rep:
                     continue
@@ -89,6 +100,10 @@ def validated_pairs(rows, lengths, repeats, reference):
                     passed=True, output_digest=expected, input_digest=prompt, checked_tokens=64,
                     timing_scope="host_first_to_last_delivery", prefix_hit_rate=r["hit_rate"],
                     tpot_ms=r["tpot_ms"], p95_ms=r["itl_p95_ms"]))
+        if index < len(rows) and rows[index]["event"] == "device_trace":
+            trace = take("device_trace", n)
+            if trace["ranks"] != 8 or trace["mode"] != modes[-1] or trace["output_digest"] != expected:
+                raise ValueError("unexpected profiler output")
         check = take("controlled_rejections", n)
         frontier, wanted = n+1024, []
         for a in list(range(6))*3:
@@ -96,6 +111,20 @@ def validated_pairs(rows, lengths, repeats, reference):
             frontier += a+1
         if check["rounds"] != wanted or check["output_digest"] != expected:
             raise ValueError("failed rollback probe")
+        if index < len(rows) and rows[index]["event"] == "prompt_probe":
+            for size in (119, 93):
+                alt = take("prompt_probe", n)
+                if (n != 6144 or alt["suffix"] != size or alt.get("mode", modes[-1]) != modes[-1]
+                        or len(alt["prefix_digests"]) != 32
+                        or alt["prefix_digests"][-1] != alt["output_digest"]):
+                    raise ValueError("invalid prefix digest probe")
+        if index < len(rows) and rows[index]["event"] == "local_fp4":
+            maxima = take("local_fp4", n)["max_abs"]
+            for name in ("interleaved", "same_six", "with_zero"):
+                for count in range(2, 7):
+                    delta = maxima.get(f"{name}_{count}", [])
+                    if len(delta) != count or any(x != 0 for x in delta):
+                        raise ValueError("routed FP4 output differs from independent T1 rows")
     take("completed")
     if index != len(rows):
         raise ValueError("unexpected extra data")
@@ -139,12 +168,16 @@ def diagnostics(path, summary, reference):
         raise ValueError("expected both 6K suffix variants")
     for p in probes:
         greedy, control, trial = p["output_digests"]
-        if (not p["rounds_equal"] or not p["control_equal"] or control != trial
-                or p["greedy_equal"] != (greedy == trial) or p["control"] != p["candidate"]):
+        if (p["control_equal"] != (control == trial) or p["greedy_equal"] != (greedy == trial)
+                or p["rounds_equal"] != (p["control"]["rounds"] == p["candidate"]["rounds"])):
             raise ValueError("inconsistent alternate prompt evidence")
         if "diagnostic" in p and p["diagnostic"]:
             d = p["diagnostic"]
-            if not 0 <= d["first_index"] < 32 or p["greedy_equal"]:
+            if d.get("checked_index") == 11 and d.get("first_index") is None:
+                if not p["greedy_equal"] or any(not d["fresh"][mode + "_other"]["stable_token"]
+                                               for mode in ("ordinary", "specialized", "row_moe")):
+                    raise ValueError("changing future tokens changed the earlier output")
+            elif not 0 <= d["first_index"] < 32 or p["greedy_equal"]:
                 raise ValueError("probe disagrees with recorded split")
         row_ref = p.get("row_reference")
         if row_ref and (row_ref["greedy_equal"] != (row_ref["digest"] == greedy)
@@ -157,10 +190,14 @@ def diagnostics(path, summary, reference):
                 or spec["accepted_tokens"] != sum(a for _, a, _ in rounds)
                 or not isclose(spec["draft_acceptance_rate"], spec["accepted_tokens"]/spec["draft_tokens"])):
             raise ValueError("incorrect probe token count or acceptance")
-    return dict(timings=records, probes=probes, all_greedy_equal=all(p["greedy_equal"] for p in probes))
+    return dict(timings=records, probes=probes, all_greedy_equal=all(p["greedy_equal"] for p in probes),
+                all_control_equal=all(p["control_equal"] for p in probes),
+                all_rounds_equal=all(p["rounds_equal"] for p in probes))
 
 
-def screen(path, lengths, repeats, baseline, *, include_diagnostics=False):
+def screen(path, lengths, repeats, baseline, *, include_diagnostics=False, stock=None, check_boundaries=False):
+    if check_boundaries and stock is None:
+        raise ValueError("cache boundary checks need a stock run")
     from hybridrsi.experiment import evaluate_replays
     summary = summarize([path], repeats)
     reference = {}
@@ -179,6 +216,28 @@ def screen(path, lengths, repeats, baseline, *, include_diagnostics=False):
         result["diagnostics"] = diagnostics(path, summary, reference)
     result["repeat_screen_passed"] = result["evaluation"]["screen_passed"]
     result["greedy_parity"] = result.get("diagnostics", {}).get("all_greedy_equal")
+    # A timing-only replay can diagnose a change but cannot certify a new
+    # graph against the original engine. Missing evidence stays explicit.
+    result["passed_with_stock"] = None
+    result["eligible_with_boundaries"] = False
+    if stock is not None:
+        if __package__:
+            from .ds41_stock_parity import audit, sidecar
+        else:
+            from ds41_stock_parity import audit, sidecar
+        result["stock_parity"] = audit(stock, path)
+        valid = result["stock_parity"]["passed"]
+        if check_boundaries:
+            # Older logs without hit counters are useful for diagnosing token
+            # differences but cannot establish parity under equal cache hits.
+            if any(r["stock_cached"] != 7040 or r["direct_cached"] != 7040
+                   for r in result["stock_parity"]["checks"]):
+                raise ValueError("strict parity requires measured main probe cache hits")
+            result["boundary_parity"] = audit(sidecar(stock, "boundaries"), sidecar(path, "boundaries"),
+                                              boundaries=True)
+            valid = valid and result["boundary_parity"]["passed"]
+        result["passed_with_stock"] = result["repeat_screen_passed"] and valid
+        result["eligible_with_boundaries"] = bool(check_boundaries and result["passed_with_stock"])
     return result
 
 
@@ -188,7 +247,12 @@ if __name__ == "__main__":
     cli.add_argument("--baseline", type=Path, default=Path(__file__).with_name("ds41-direct.jsonl.gz"))
     cli.add_argument("--lengths", type=int, nargs="+", default=[6144, 16384, 65536, 131072, 262144, 524288])
     cli.add_argument("--repeats", type=int, default=5)
+    cli.add_argument("--stock", type=Path, help="require both stock vLLM 32-token answers in addition to performance")
     cli.add_argument("--diagnostics", action="store_true", help="validate the stage and probe sidecars")
+    cli.add_argument("--check-boundaries", action="store_true", help="also require all ten KV boundary probes")
     args = cli.parse_args()
-    print(json.dumps(screen(args.log, args.lengths, args.repeats, args.baseline,
-                            include_diagnostics=args.diagnostics), indent=2))
+    report = screen(args.log, args.lengths, args.repeats, args.baseline,
+                    include_diagnostics=args.diagnostics, stock=args.stock, check_boundaries=args.check_boundaries)
+    print(json.dumps(report, indent=2))
+    if args.stock and not report["passed_with_stock"]:
+        raise SystemExit("performance screen or stock vLLM parity failed")

@@ -92,19 +92,51 @@ def _allocate(cfg, device, kv_bytes, draft=None):
 class RankTarget:
     backend = "vllm_ascend_model"
 
-    def __init__(self, model, cfg, cache, groups, pages, draft=None, graphs=False, step_graphs=False, round_graph=False, context_graph=False):
+    def __init__(self, model, cfg, cache, groups, pages, draft=None, graphs=False, step_graphs=False, round_graph=False, context_graph=False,
+                 sharded_heads=False, inline_context=False):
         self.model, self.cfg, self.cache, self.groups, self.pages = model, cfg, cache, groups, pages
         self.lookback_depth = model.token_lookback_depth
+        self.paired_engram = None
+        self.pinned_round = False
+        self.fused_round_io = False
+        self.compiled_prefill = False
         self.draft = draft
         self.graphs = {}
         self.steps = None
         self.steps_enabled = False
         self.round_forward = None
+        self.inline_start = None
         if graphs:
             self.set_graphs(True)
-        self.set_step_graphs(step_graphs, joint=round_graph, context=context_graph)
+        self.set_step_graphs(step_graphs, joint=round_graph, context=context_graph, heads=sharded_heads, inline=inline_context)
 
-    def set_step_graphs(self, enabled, *, joint=False, context=False):
+    def bind_paired_engram(self, runtime):
+        # Match the stock graph producer for the immutable B1/T6 layout.
+        # Dynamic lookback rows are still supplied by HybridInfer each round.
+        if runtime is None or runtime.graph_inputs is None or self.lookback_depth != 3:
+            raise ValueError("paired_engram requires the native DS41 TP8 two-table lookup")
+        q = runtime.graph_inputs["engram_query_start_loc"]
+        count = runtime.graph_inputs["engram_valid_token_count"]
+        if self.steps is not None or q.shape != (2,) or count.shape != (1,):
+            raise ValueError("bind a B1 Engram producer before capturing any steps")
+        q.zero_()
+        q[1:].fill_(6)
+        count.fill_(6)
+        self.paired_engram = runtime
+
+    def _paired_inputs(self, ids, positions, history, mode):
+        inputs = dict(self.paired_engram.graph_inputs, input_ids=ids, positions=positions,
+                      lookback_token_ids=history)
+        self.paired_engram.prepare_before_forward(self.model, mode, (), inputs)
+        if "engram_lookups" not in inputs or "engram_mask" not in inputs:
+            raise RuntimeError("stock Engram producer did not provide the lookup rows")
+        return inputs
+
+    def set_step_graphs(self, enabled, *, joint=False, context=False, heads=False, inline=False):
+        if inline and (not joint or context):
+            raise ValueError("inline_context requires round_graph without context_graph")
+        if heads and not joint:
+            raise ValueError("sharded_heads requires round_graph")
         if context and not joint:
             raise ValueError("context_graph requires round_graph")
         if enabled and joint:
@@ -114,6 +146,8 @@ class RankTarget:
         if (enabled or joint) and self.steps is None:
             from .steps import StepGraphs
             self.steps = StepGraphs(self)
+        self.sharded_heads = heads
+        self.inline_context = inline
         self.steps_enabled = enabled
         self.round_forward = self.steps.round if joint else None
         self.context_graph = self.steps.graphs["context"] if context else None
@@ -145,7 +179,19 @@ class RankTarget:
         positions = torch.arange(start, start+5, dtype=torch.int64, device=device)
         return self.forward("draft", ids, positions, None, start, self.pages.slots(positions, start, 5), 5)
 
+    def store_candidates(self, positions, slots, *aux):
+        # The draft cache, like the target cache, is private from the cursor
+        # through cursor+5. Writes do not extend the visible sequence.
+        from vllm.config import set_current_vllm_config
+        with set_current_vllm_config(self.cfg):
+            self.draft.store(positions, slots, *aux)
+
     def commit_context(self, count):
+        if self.inline_start is not None:
+            start, self.inline_start = self.inline_start, None
+            if not 1 <= count <= 6 or self.pages.committed != start + count:
+                raise ValueError("inline draft frontier differs from target KV")
+            return
         from vllm.config import set_current_vllm_config
         with set_current_vllm_config(self.cfg):
             self.draft.commit(count, full_graph=self.context_graph)
@@ -160,7 +206,7 @@ class RankTarget:
     def _execute(self, phase, ids, positions, history, end, slots, logits, *, graph_query=None):
         from vllm.config import set_current_vllm_config
         from vllm.config.compilation import CUDAGraphMode
-        from vllm.forward_context import set_forward_context
+        from vllm.forward_context import BatchDescriptor, set_forward_context
         from vllm.v1.worker.gpu.attn_utils import build_slot_mappings_by_layer
         from vllm_ascend.ops.rotary_embedding import update_cos_sin
         from vllm_ascend.worker.v2.attn_utils import build_attn_metadata, build_attn_state
@@ -190,26 +236,38 @@ class RankTarget:
                 is_prefilling=torch.tensor([phase == "prefill"], dtype=torch.bool),
                 block_tables=self.pages.tables, slot_mappings=slots, causal=not drafting)
             mapping = build_slot_mappings_by_layer(slots, self.cache)
-            with set_forward_context(meta, cfg, num_tokens=n, slot_mapping=mapping,
-                                     cudagraph_runtime_mode=CUDAGraphMode.NONE, skip_compiled=True):
+            # Use the stock variable-size backbone only on prefill. The two
+            # static verification models keep their own T=5/6 graph executors.
+            compile_chunk = self.compiled_prefill and phase == "prefill" and n > 6
+            desc = BatchDescriptor(num_tokens=n) if compile_chunk else None
+            with set_forward_context(meta, cfg, num_tokens=n, slot_mapping=mapping, batch_descriptor=desc,
+                                     cudagraph_runtime_mode=CUDAGraphMode.NONE, skip_compiled=not compile_chunk):
                 if drafting:
+                    if captured and self.sharded_heads:
+                        from .heads import draft_forward
+                        return draft_forward(self.draft.model, ids, positions)
                     hidden = self.draft.model(input_ids=ids, positions=positions, inputs_embeds=None)
                     if captured:
                         return self._sample(hidden, ids[:1])
                     tokens, = self.graphs.get("draft", self._sample)(hidden, ids[:1])
                     return self._read(tokens)
                 try:
-                    extra = self.model.prepare_engram_inputs(ids, positions, n, lookback_token_ids=history,
-                                                            query_start_loc=q, cg_mode=(
-                                                                CUDAGraphMode.PIECEWISE if captured
-                                                                else CUDAGraphMode.NONE))
-                    output = self.model(input_ids=ids, positions=positions, lookback_token_ids=history, **extra)
+                    if captured and phase == "verify" and self.paired_engram is not None:
+                        output = self.model(**self._paired_inputs(ids, positions, history, CUDAGraphMode.FULL))
+                    else:
+                        extra = self.model.prepare_engram_inputs(
+                            ids, positions, n, lookback_token_ids=history, query_start_loc=q,
+                            cg_mode=CUDAGraphMode.PIECEWISE if captured else CUDAGraphMode.NONE)
+                        output = self.model(input_ids=ids, positions=positions, lookback_token_ids=history, **extra)
                 finally:
                     # PIECEWISE ran lookup on the capture stream itself. A
                     # stale auxiliary stream from prefill cannot join this graph.
                     if not captured:
                         self.model.retire_engram_lookups()
                 if captured:
+                    if self.sharded_heads:
+                        from .heads import verify
+                        return verify(self.model, output, fused=self.fused_round_io and self.inline_context)
                     from .steps import finish_tail
                     hidden, aux = finish_tail(self.model, output)
                     return (*self._head(hidden), *aux)
@@ -249,10 +307,11 @@ class RankTarget:
         self.graphs.clear()
         if self.steps is not None:
             self.round_forward = None
+            self.inline_start = None
             self.context_graph = None
             self.steps.graphs.clear()
             self.steps = None
-        self.draft = None
+        self.draft = self.paired_engram = None
         # Rank lifetime belongs to the launcher, including its process groups.
         if hasattr(self.model, "close_shared_engram"):
             self.model.close_shared_engram()
@@ -260,7 +319,9 @@ class RankTarget:
         self.model = self.cfg = self.cache = self.groups = self.pages = None
 
 
-def load_target(cfg, kv_bytes, *, dspark=False, graphs=False, step_graphs=False, round_graph=False, context_graph=False):
+def load_target(cfg, kv_bytes, *, dspark=False, graphs=False, step_graphs=False, round_graph=False, context_graph=False,
+                sharded_heads=False, inline_context=False, paired_engram=False, pinned_round=False,
+                compiled_prefill=False, fused_round_io=False):
     import torch.distributed as dist
     if not dist.is_initialized() or dist.get_backend() != "hccl" or dist.get_world_size() != 8:
         raise RuntimeError("initialize eight HCCL ranks and Ascend TP groups before loading the model")
@@ -302,17 +363,39 @@ def load_target(cfg, kv_bytes, *, dspark=False, graphs=False, step_graphs=False,
         for module in network.modules():
             if isinstance(module, DeepseekV41Compressor) and module.ratio == 2:
                 module.prepare_ring_compressor(cfg.scheduler_config.max_num_batched_tokens, device)
+        target = RankTarget(network, cfg, cache, groups, pages, draft, graphs)
+        if compiled_prefill and getattr(getattr(network, "language_model", network).model,
+                                        "do_not_compile", True):
+            raise ValueError("compiled_prefill requires a compilable DS41 backbone")
+        target.compiled_prefill = compiled_prefill
+        target.pinned_round = pinned_round
+        target.fused_round_io = fused_round_io
+        if paired_engram:
+            from vllm_ascend.models.deepseek_v41.low_latency.engram import TP8DeviceEngramRuntime
+            target.bind_paired_engram(TP8DeviceEngramRuntime.maybe_create(cfg, network, 1, device))
+        target.set_step_graphs(step_graphs, joint=round_graph, context=context_graph, heads=sharded_heads,
+                               inline=inline_context)
     eos = model.hf_text_config.eos_token_id
-    return (RankTarget(network, cfg, cache, groups, pages, draft, graphs, step_graphs, round_graph, context_graph),
-            cfg.scheduler_config.max_num_batched_tokens,
-            [eos] if isinstance(eos, int) else (eos or ()))
+    return (target, cfg.scheduler_config.max_num_batched_tokens, [eos] if isinstance(eos, int) else (eos or ()))
 
 
 def create(config):
     """Attach to a caller-initialized TP8 rank. No engine or process group is created here."""
-    settings = {k: config.pop(k, False) for k in ("dspark", "graphs", "step_graphs", "round_graph", "context_graph")}
+    settings = {k: config.pop(k, False) for k in (
+        "dspark", "graphs", "step_graphs", "round_graph", "context_graph", "sharded_heads", "inline_context",
+        "paired_engram", "pinned_round", "compiled_prefill", "fused_round_io")}
     if not all(type(value) is bool for value in settings.values()):
         raise ValueError("DSpark and graph options must be booleans")
+    if settings["fused_round_io"] and not settings["dspark"]:
+        raise ValueError("fused_round_io requires dspark")
+    if settings["pinned_round"] and not settings["dspark"]:
+        raise ValueError("pinned_round requires dspark")
+    if settings["paired_engram"] and not settings["dspark"]:
+        raise ValueError("paired_engram requires dspark")
+    if settings["inline_context"] and (not settings["round_graph"] or settings["context_graph"]):
+        raise ValueError("inline_context requires round_graph without context_graph")
+    if settings["sharded_heads"] and not settings["round_graph"]:
+        raise ValueError("sharded_heads requires round_graph")
     if settings["context_graph"] and not settings["round_graph"]:
         raise ValueError("context_graph requires round_graph")
     if settings["step_graphs"] and settings["round_graph"]:

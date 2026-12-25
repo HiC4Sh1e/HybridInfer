@@ -1,12 +1,14 @@
 # HybridInfer
 
+**[DeepSeek-V4.1 四组对照、每轮 ITL 与精度边界](benchmarks/DS41-FOUR-WAY.md)**　对比 TPOT41-Stock、TPOT41-Optimized、vLLM-Ascend-Stock 和 vLLM-Ascend-Direct。包含[插件最近六次提交及配套算子](benchmarks/DS41-TP8-COMMITS.md)。
+
 **[vLLM-Ascend 模型直调实验](docs/VLLM-ASCEND-MODEL.md)**　使用 `model="ds41", backend="vllm_ascend_model"`。HybridInfer 负责单请求分块预填、生成循环和 KV 页号，八个进程各自执行一次模型前向。单请求支持固定前缀、逐 token 和三层 DSpark 两种请求模式。[六档八卡对照与非重复提示上的精度限制](benchmarks/DS41-REPLAY.md)。[完整 vLLM 引擎](docs/VLLM-ASCEND.md)保留为独立对照。多批解码仍选择 `ascend950`。
 
 **[从 CPU 示例到新硬件接入](docs/BACKENDS.md)**　按模型与硬件选择 `hybridinfer.create`，了解公共组件、DS41 和 tpot41 的边界。已有入口继续可用。等待设备时可按[外环复盘](https://github.com/HiC4Sh1e/HybridRSI/blob/main/hybridrsi/skills/outer-loop/SKILL.md)完成 CPU 回归、历史失败定位与知识核验。
 
 **[八卡多批吞吐、ITL 与投机接受率](benchmarks/DS41-SCALE.md)**　[实现设计与复测方法](benchmarks/DS41-SCALE-DESIGN.md)覆盖 6K 至 512K、混合批和 32K 输出。多批通信重叠和单批 V19 可分别开启，默认关闭。
 
-面向昇腾的推理引擎实验项目，配套 [HybridRSI](https://github.com/HiC4Sh1e/HybridRSI)。可以在普通 CPU 上做算子、缓存与调度的正确性回归，再在已分配的 NPU 上测试流式解码和图重放。用 TPOT 衡量首 token 后的平均生成时间，用 ITL 分布观察逐次交付的停顿。
+面向昇腾的推理引擎实验项目，配套 [HybridRSI](https://github.com/HiC4Sh1e/HybridRSI)。可以在普通 CPU 上做算子、缓存与调度的正确性回归，再在已分配的 NPU 上测试流式解码和图重放。首 token 后，ITL 衡量平均每轮耗时，TPOT 衡量平均每个输出 token 的耗时。另用逐 token 交付间隔分位数观察停顿。
 
 完整模型请看 [DeepSeek-V4.1-Flash-1017 八卡后端](benchmarks/DS41.md)、[设备侧剖析](benchmarks/DS41-PROFILE.md)和[原生批量算子复测](benchmarks/DS41-OPTIMIZED.md)。该路径加载真实检查点和配套的 [TPOT41 昇腾算子](https://github.com/HiC4Sh1e/tpot41/tree/ace7c32d8d1e7c7d2a262bc83f5e4ce5f8297bad)，提供逐请求独立 KV、前缀复用和固定批量解码。
 

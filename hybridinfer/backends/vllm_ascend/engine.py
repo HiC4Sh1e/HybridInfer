@@ -6,7 +6,7 @@ from threading import Lock
 
 from .compat import installed
 from .options import engine_options
-from ...core.timing import delivery_stats
+from ...core.timing import delivery_stats, round_timing
 
 
 class VLLMAscendWorker:
@@ -80,7 +80,9 @@ class VLLMAscendWorker:
                         raise RuntimeError(f"incomplete vLLM generation: {seq.finish_reason}")
                     spec = seq.spec_decode_metrics
                     stats = delivery_stats(deliveries, start, stamp, len(output))
+                    stats["packets"] = [[(when-start)/1e6, n] for when, n in deliveries]
                     stats["speculative_decoding"] = spec.to_dict() if spec is not None else None
+                    stats.update(round_timing(stats["packets"], stats["speculative_decoding"], engine=True))
                     return dict(backend="vllm_ascend", profile=self.profile,
                                 token_ids=[output] if nested else output, cache_hits=[hits],
                                 finish_reason=seq.finish_reason, stats=stats)

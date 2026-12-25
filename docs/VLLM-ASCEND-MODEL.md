@@ -2,7 +2,9 @@
 
 **可行，推荐接入点为每个 TP rank 的 DS41 模型前向。** HybridInfer 决定哪些 token 在本轮参与计算，持有 KV 页号和请求进度。vLLM-Ascend 负责把张量变成模型所需的格式并运行网络。当前 `ds41 / vllm_ascend_model` 是单请求实验后端。已验证八卡加载目标和草稿模型，精度、时间及限制见[分阶段验证](../benchmarks/DS41-DIRECT.md)。
 
-**当前建议**　[六档对照和变体探针](../benchmarks/DS41-REPLAY.md)显示，开启整轮图和草稿提交图后，512K 的重复序列快于既有纯 TP8。另一个非重复提示上，普通 DSpark 与图重放都不同于逐 token 贪心。精确复现逐 token 输出时保留默认请求参数 `dspark=False`。不得把重复序列的性能推广到一般提示或多槽服务。
+**选择精度参照**　[四组对照](../benchmarks/DS41-FOUR-WAY.md)以 vLLM-Ascend-Stock 的相同输入、相同采样参数及实际输出作为直调实验的验收依据。两种 vLLM-Ascend 后端与 TPOT41 的英文差异只记录。未通过完整引擎对照的候选保留为实验选项。依赖原版输出语义时使用 [vLLM-Ascend-Stock](VLLM-ASCEND.md)。
+
+**早期结果**　[六档对照和变体探针](../benchmarks/DS41-REPLAY.md)显示，开启整轮图和草稿提交图后，512K 的重复序列快于既有纯 TP8。另一个非重复提示上，普通 DSpark 与图重放都不同于逐 token 贪心。精确复现逐 token 输出时保留默认请求参数 `dspark=False`。不得把重复序列的性能推广到一般提示或多槽服务。
 
 ## 为什么用模型前向
 
@@ -103,11 +105,11 @@ torchrun --standalone --nproc-per-node=8 benchmarks/ds41_compare.py direct "$DS4
 python benchmarks/ds41_compare_report.py stock.jsonl tuned.jsonl direct.jsonl
 ```
 
-直连建议先运行 6K，验证后去掉 `--lengths 6144` 覆盖六档，并按实际规划提高 `--kv-gib`。默认每组预热一次、正式三次。固定最后 128 个用户 token 为未命中部分，生成 64 个 token。直连路径通过模型预填安装前缀，原生路径从快照恢复。安装耗时和启动耗时单列。TPOT 为第一枚到最后一枚交付时间差除以 63。ITL 使用三轮合并的 189 个相邻间隔，同一包内间隔记为零，另报非首包的平均间隔和平均每包 token 数。吞吐同时给出解码和包含 TTFT 的口径。内存统计分别为各卡分配器已分配峰值、保留峰值和请求结束时设备占用量的最大值，后者包括外部分配。
+直连建议先运行 6K，验证后去掉 `--lengths 6144` 覆盖六档，并按实际规划提高 `--kv-gib`。默认每组预热一次、正式三次。固定最后 128 个用户 token 为未命中部分，生成 64 个 token。直连路径通过模型预填安装前缀，原生路径从快照恢复。安装耗时和启动耗时单列。TPOT 为第一枚到最后一枚交付时间差除以 63。ITL 为正式请求首末 token 时间差之和除以活跃解码轮数之和，单位为 ms/轮。三次请求的 189 个相邻 token 间隔用于交付间隔分位数，同一包内间隔记为零。吞吐同时给出解码和包含 TTFT 的口径。内存统计分别为各卡分配器已分配峰值、保留峰值和请求结束时设备占用量的最大值，后者包括外部分配。
 
 ## 直调主干图的开关和约束
 
-主干图只用于 **DS41、TP8、B1、设备端 Engram、T=5/6**。四个开关在构造时指定，默认都关闭。每次请求仍需要 `dspark=True` 才会进入投机循环。
+主干图只用于 **DS41、TP8、B1、设备端 Engram、T=5/6**。下列开关在构造时指定，默认都关闭。每次请求仍需要 `dspark=True` 才会进入投机循环。
 
 | 选项 | 运行范围 |
 |---|---|
@@ -115,6 +117,14 @@ python benchmarks/ds41_compare_report.py stock.jsonl tuned.jsonl direct.jsonl
 | `step_graphs=True` | 草稿、目标各自捕获主干和输出。候选回到 Python 一次，便于单独验证两个阶段。 |
 | `round_graph=True` | 一次图提交执行 T=5 草稿、Markov 采样、T=6 验证和目标选词。候选和目标预测合并为 11 个整数回读。 |
 | `context_graph=True` | 仅在已启用整轮图且本轮已提交完整六行时，重放草稿上下文写入。其余行数按实际提交量处理。 |
+| `inline_context=True` | 需要整轮图，与 `context_graph` 互斥。将辅助状态合并与草稿 KV 写入移入同一张图。只写请求已独占的六行。图外按验收数和截断规则推进有效长度，后续轮覆盖被拒行。 |
+| `sharded_heads=True` | 需要整轮图。用 TP8 局部词表、Markov 采样和目标分片选词。需要匹配的 UB 通信窗口和无额外变换的 BF16 输出头。 |
+| `paired_engram=True` | 构造时绑定原版 L1 和 L14 的联合查表、映射和投影。仅作用于六行验证图。请求数固定为一，传入真实的三个历史 token。形状或设备能力不匹配时报错。 |
+| `pinned_round=True` | 只在 `inline_context` 生效。每轮将位置、锚点、历史和覆盖标记直接从固定页主机缓冲区拷入图，回读五个草稿和六个预测。当前流同步后主机再读取，下一轮可安全复用。 |
+| `fused_round_io=True` | 只在图内提交且使用分片输出头时生效。用 [两个 Triton 内核](../hybridinfer/backends/vllm_ascend/triton_round.py)分别生成位置、地址和历史，以及执行分片候选归约。 |
+| `compiled_prefill=True` | 超过六行的预填块走完整引擎使用的可变长目标主干编译入口。模型无法编译时拒绝该配置。草稿与验证保持独立的固定形状图。 |
+
+`worker.pin_pages(ids, cache_tokens)` 允许从一条完整预热提示构建缓存。首个参数含额外的 0 到 128 个预热位置。第二个参数只计要共享的整页部分，需要是 128 的正整数倍、满足每组块大小对齐，并且尾长不超过预填块长。仅保留共享页的映射和前缀 token。物理分配仍保留本次预热的整段，直到 `unpin()`。压缩环形缓存按请求重新分配并清零。默认 `pin(ids)` 继续支持非整页切分和环形状态复制。
 
 `step_graphs` 与 `round_graph` 互斥，且创建时需要同时加载 DSpark。前向起点在 512 以前时走原路径，避免复用 L20 的短上下文分支。图模式不改变预填、EOS、上限截断和受控回退。图捕获或设备运行失败应销毁该 worker 并从新配置重启，不在已部分写入的 KV 上重试。关闭主干图即可回到输出头模式。请从 NPU 默认流调用，图的首次预热会在该流执行一次，确保 UbMem 和 Engram 使用与图捕获相同的分支。
 
@@ -133,7 +143,7 @@ finally:
     worker.close()
 ```
 
-[整轮图](../hybridinfer/backends/vllm_ascend/steps.py)的输入是当前位置、锚点和 Engram 历史。额外五个位置用于受控回退探针，普通请求固定填 -1。每轮从设备上的位置计算真实长度，CPU 上限仅用于布局。按当前块表索引物理槽，即使第一次捕获时物理页连续也不固化首块地址。草稿 T=5 只读取前五行，目标 T=6 覆盖整段。图输出带回三层辅助状态，HybridInfer 在图外决定接受数，仅对实际交付的行写入草稿上下文。末尾只交付三枚时也只提交三行。
+[整轮图](../hybridinfer/backends/vllm_ascend/steps.py)的输入是当前位置、锚点和 Engram 历史。额外五个位置用于受控回退探针，普通请求固定填 -1。每轮从设备上的位置计算真实长度，CPU 上限仅用于布局。按当前块表索引物理槽，即使第一次捕获时物理页连续也不固化首块地址。草稿 T=5 只读取前五行，目标 T=6 覆盖整段。独立提交模式的图输出带回三层辅助状态，HybridInfer 在图外决定接受数，仅对实际交付的行写入草稿上下文。末尾只交付三枚时也只提交三行。
 
 ### 配套软件与复测
 
@@ -156,4 +166,32 @@ PYTHONPATH="../HybridRSI:$PYTHONPATH" python -m benchmarks.ds41_step_screen \
 
 替换为 `--pair-steps` 可单独对照两张主干图。`--pair-context` 对照整轮图与增加提交图的组合。去掉两处 `--lengths` 使用六档矩阵。只在已审核的本地检查点确实需要时添加 `--trust-remote-code`。可另加 `--trace-rounds` 采集计时外的两次请求，或加 `--check-alternate` 检查 6K 两个不同后缀。额外数据写在同目录的 `.stages.jsonl`、`.probes.jsonl`，不混入正式请求。
 
-诊断单独开启 `--check-alternate --isolate-target`。它会在目标第 0 行出现分叉时复建相同历史，比较普通与专用 T=6，记录路由、专家与归约的最大差值。额外的逐行 MoE 参考只作用于本次检查。使用 `--trace-rounds` 和 `--check-alternate` 保存两种附加记录后，向汇总脚本传入 `--diagnostics`，可同时查看 `repeat_screen_passed` 和 `greedy_parity`。
+诊断单独开启 `--check-alternate --isolate-target`。它会在分叉位置之后仍有候选时复建相同历史，比较普通与专用 T=6，记录路由、专家与归约的最大差值。额外的逐行 MoE 参考只作用于本次检查。使用 `--trace-rounds` 和 `--check-alternate` 保存两种附加记录后，向汇总脚本传入 `--diagnostics`，可同时查看 `repeat_screen_passed` 和 `greedy_parity`。
+
+
+### 按完整引擎核对模型直调
+
+[四组对照](../benchmarks/DS41-FOUR-WAY.md)以 vLLM-Ascend-Stock 为直调非重复探针的参照。比较输入摘要及 32 个逐前缀输出摘要。与 TPOT41、逐步贪心和未优化直调的差异另外报告。TPOT41 的英文输出不参与这项判定。比较程序在首个差异处报告从零开始的位置，发现不一致以非零状态退出。所有验证使用原始模型输出，参考摘要只在离线校验阶段读取。
+
+```bash
+python -m benchmarks.ds41_stock_parity "$ENGINE/results.jsonl" "$DIRECT/results.jsonl"
+python -m benchmarks.ds41_stock_parity "$ENGINE/results.boundaries.jsonl" \
+    "$DIRECT/results.boundaries.jsonl" --boundaries
+```
+
+直调复测开启 `--probe-outputs` 和 `--check-boundaries`，完整引擎复测开启 `--check-boundaries`。前者可选 `--pair-inline` 或 `--pair-inline-heads`。后缀探针使用当次实验的候选图，控制组只用于同进程计时对照。边界探针逐一改变缓存命中长度，另存 `.boundaries.jsonl`。严格验收要求两条主探针均实际命中 7040 个位置，每条边界探针实际命中指定的前缀长度。缺失实测命中数的历史主探针只用于比对输出。未命中和低命中场景只诊断数值一致性，不纳入高命中性能统计。
+
+### 对照预填和候选输入
+
+在两条命令的 `--check-boundaries` 后加 `--trace-parity`。在完整引擎上通过 vLLM 的 `worker_extension_cls` 暴露两个诊断入口。工作进程与控制器都需要能导入 `ds41_parity_trace`，用脚本路径启动时将该仓的 `benchmarks` 目录加入 `PYTHONPATH`。它只在常规测试与边界测试之后注册观察函数，额外复测命中 7040 和完全未命中的请求。直调调用同一记录器。完成后移除观察函数。
+
+```bash
+python -m benchmarks.ds41_stock_parity "$ENGINE/results.trace.jsonl" \
+    "$DIRECT/results.trace.jsonl" --trace
+```
+
+记录包含预填块起点和大小、rank 0 各层输出第一行与末行的摘要、每轮进入验证的锚点与五个草稿的联合摘要。它不能证明中间所有行相等。预填块或有效命中不同须先查缓存和调度。输入相同而预填行有差异时从首次观察到差异的层检查。若仅验证输入先出现差异，核对草稿状态和选词。候选不同并不必然改变最终输出。验收仍以两条主探针及对应边界探针的实际输出为准。
+
+若要在一份权重上隔离预热内容和编译影响，在直调命令中一起加入 `--compiled-prefill --compare-prefills --check-boundaries`。程序在正式测试后重新建前缀，比较常规或编译预填、直接装入 7040 个位置或计算 7168 个位置后仅发布前 7040 个位置这四种组合。原版可用 `--lengths 6144 --capacity 264192 --repeat-probes 3` 复测同一流程，末轮附加诊断。两种模式都用真实前向产生答案。
+
+使用 `ds41_step_screen` 检查直调方案时同时传 `--stock` 与 `--check-boundaries`。`repeat_screen_passed` 只代表性能。`eligible_with_boundaries` 要求性能、两条主探针和十条边界探针全部通过。缺少原版或边界证据时该值为假。即使通过，也只覆盖这批输入和固定运行配置。

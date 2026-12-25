@@ -15,11 +15,111 @@ from hybridinfer.backends.vllm_ascend.steps import StepGraphs, finish_tail
 
 
 class Steps(TestCase):
+    def test_inline_round_copy_uses_one_submission_and_detached_tokens(self):
+        from hybridinfer.backends.vllm_ascend.steps import TokenExchange
+        exchange = TokenExchange(Mock())
+        stream = Mock(npu_stream=7)
+        src, dst = torch.empty(10, dtype=torch.int32), torch.empty(11, dtype=torch.int32)
+        exchange.host = src, src.numpy(), dst
+        graph_input, output = torch.zeros_like(src), torch.arange(11, dtype=torch.int32)
+        graph = Mock()
+        entry = NS(inputs=(graph_input,), outputs=(output,), graph=graph)
+        exchange.entries[exchange._key(None, "cpu", stream, (src,))] = entry
+        with patch.object(torch, "npu", NS(current_stream=lambda _:stream), create=True):
+            first = exchange.exchange([2]*10, "cpu")
+            output.add_(9)
+            self.assertEqual(exchange.exchange([5]*10, "cpu"), list(range(9,20)))
+            self.assertEqual(first, list(range(11)))
+            self.assertEqual(graph_input.tolist(), [5]*10)
+            self.assertEqual(graph.replay.call_count, 2)
+            self.assertEqual(stream.synchronize.call_count, 2)
+            self.assertEqual(exchange.replays, 2)
+            entry.outputs = (torch.zeros(10),)
+            with self.assertRaisesRegex(RuntimeError, "proposals"):
+                exchange.exchange([5]*10, "cpu")
+
+    def test_paired_engram_reuses_stock_graph_buffers_not_history(self):
+        for key in ("paired_engram", "pinned_round"):
+            with self.assertRaisesRegex(ValueError, "requires dspark"):
+                create({key:True})
+        rank = RankTarget(NS(token_lookback_depth=3), None, None, None, NS(device="cpu"), Mock(noise=42))
+        with self.assertRaisesRegex(ValueError, "two-table"):
+            rank.bind_paired_engram(None)
+        runtime = Mock(graph_inputs={"engram_query_start_loc":torch.ones(2),
+                                     "engram_valid_token_count":torch.zeros(1)})
+
+        def project(model, mode, args, kwargs):
+            self.assertEqual(kwargs.pop("engram_query_start_loc").tolist(), [0,6])
+            self.assertEqual(kwargs.pop("engram_valid_token_count").item(), 6)
+            h = kwargs["lookback_token_ids"]
+            kwargs.update(engram_mask=True, engram_lookups={1:h, 14:h})
+
+        runtime.prepare_before_forward.side_effect = project
+        rank.bind_paired_engram(runtime)
+        for step in (2,5):
+            history = torch.full((1,3), step)
+            inputs = rank._paired_inputs(None, None, history, "FULL")
+            self.assertIs(inputs["engram_lookups"][14], history)
+        rank.set_step_graphs(False, joint=True)
+        with self.assertRaisesRegex(ValueError, "before capturing"):
+            rank.bind_paired_engram(runtime)
+
     def test_requires_draft_and_strict_bool(self):
         with self.assertRaisesRegex(ValueError, "requires dspark"):
             create({"step_graphs": True})
         with self.assertRaisesRegex(ValueError, "booleans"):
             create({"step_graphs": 1})
+
+    def test_sharded_head_uses_distinct_graph_and_requires_joint_replay(self):
+        with self.assertRaisesRegex(ValueError, "requires round_graph"):
+            create({"sharded_heads": True, "dspark": True})
+        pages = NS(device="cpu", committed=550, end=560, max_step=6)
+        rank = RankTarget(NS(token_lookback_depth=2), None, None, None, pages, Mock(noise=42),
+                          round_graph=True, sharded_heads=True)
+        for name, first in (("round", 10), ("round_heads", 20)):
+            rank.steps.graphs[name] = Mock(return_value=(torch.arange(first, first+11), 1, 2, 3, 4, 5))
+        for heads in (True, False, True):
+            rank.set_step_graphs(False, joint=True, context=True, heads=heads)
+            drafts, target = rank.round_forward(3, 550, [2, 1])
+            self.assertEqual(drafts[0], 20 if heads else 10)
+            self.assertEqual(target[-1], drafts[0]+10)
+        self.assertEqual(rank.steps.graphs["round_heads"].call_count, 2)
+        self.assertEqual(rank.steps.graphs["round"].call_count, 1)
+
+    def test_mixed_heads_consume_handoff_and_restore_draft_state(self):
+        from hybridinfer.backends.vllm_ascend import heads
+        draft = Mock(model=NS(_defer_tail_lmhead=False, _pending_tail_lmhead=object()))
+        draft.side_effect = RuntimeError("failed forward")
+        with self.assertRaisesRegex(RuntimeError,"failed forward"):
+            heads.draft_forward(draft, torch.arange(5), torch.arange(5))
+        self.assertFalse(draft.model._defer_tail_lmhead)
+        self.assertIsNone(draft.model._pending_tail_lmhead)
+        hidden = torch.zeros((6, 1))
+        aux = [torch.tensor([i]) for i in range(3)]
+        pending = (1, 2, 3, 4, 5, [6, 7, 8], aux)
+        registry = {hidden.data_ptr():pending}
+        owner = NS(model=NS(_deferred_tail_lmhead_by_ptr=registry))
+        ctx = Mock()
+        ctx.all_gather_dim.return_value = torch.zeros((8, 96))
+        with patch.object(heads, "_window", return_value=ctx), patch.object(
+                heads, "_mix", return_value=(None, hidden, aux)) as mix:
+            pred, *states = heads.verify(owner, (hidden, []))
+        self.assertEqual(6, pred.numel())
+        self.assertEqual(states, aux)
+        self.assertEqual(registry, {})
+        mix.assert_called_once_with(owner, pending[:5], greedy=True, inputs=pending[5], outputs=aux)
+
+    def test_vocab_pairs_choose_lowest_rank_then_tile_in_ties(self):
+        from hybridinfer.backends.vllm_ascend.heads import winners
+        pairs = torch.zeros((8, 6, 8, 2), dtype=torch.float32)
+        pairs[:, :, :, 1] = torch.arange(8)*2048
+        pairs[7, :, 7] = torch.tensor([2., 16159.])
+        pairs[3, 1, 2] = torch.tensor([2., 4211.])
+        pairs[3, 1, 6] = torch.tensor([2., 12551.])
+        pairs[0, 2, 0] = torch.tensor([3., 0.])
+        result = winners(pairs.view(8, 96))
+        self.assertEqual(result.dtype, torch.int32)
+        self.assertEqual(result.tolist(), [129279, 3*16160+4211, 0, 129279, 129279, 129279])
 
     def test_context_replay_only_after_six_committed_rows(self):
         from hybridinfer.backends.vllm_ascend.dspark import Draft
@@ -105,6 +205,35 @@ class Steps(TestCase):
             with self.assertRaises(ValueError):
                 rank.round_forward(9, 573, [8, 7, 6])
 
+    def test_inline_staging_does_not_publish_the_rejected_suffix(self):
+        from hybridinfer.backends.vllm_ascend.pages import Pages, Group
+        for bad in (dict(round_graph=False), dict(round_graph=True, context_graph=True)):
+            with self.assertRaisesRegex(ValueError, "inline_context"):
+                create(dict(dspark=True, inline_context=True, **bad))
+        pages = Pages([Group(64, 20)], 24, 1280, "cpu", Mock())
+        rank = RankTarget(NS(token_lookback_depth=2), None, None, None, pages, Mock(noise=100),
+                          round_graph=True, inline_context=True)
+        steps = rank.steps
+        rank.store_candidates = Mock()
+        rank._execute = Mock(side_effect=[(torch.arange(5).int(),), (torch.arange(6).int(), 1, 2, 3)]*2)
+        steps.graphs["inline"] = steps._round
+        with pages.reserve(580):
+            pages.commit(0, 573)
+            rank.round_forward(9, 573, [8, 7])
+            self.assertEqual(pages.committed, 573)
+            pos, slots, *aux = rank.store_candidates.call_args.args
+            self.assertEqual(aux, [1, 2, 3])
+            self.assertEqual(pos.tolist(), list(range(573, 579)))
+            pages.commit(573, 1)
+            rank.commit_context(1)
+            rank.draft.commit.assert_not_called()
+            rank.round_forward(4, 574, [9, 8])
+            new = rank.store_candidates.call_args.args[1]
+            self.assertEqual(new[0, :5].tolist(), slots[0, 1:].tolist())
+            pages.commit(574, 3)
+            with self.assertRaisesRegex(ValueError, "frontier"):
+                rank.commit_context(4)
+
     def test_deferred_outputs_resolved_only_for_matching_pointer(self):
         hidden = torch.zeros((6, 1))
         aux = [hidden]*3
@@ -184,6 +313,23 @@ class PairEvidence(TestCase):
         self.assertGreater(other["1.routed"], 0)
         self.assertIsNone(data["row_moe_other"]["first_change"])
         self.assertEqual(len(data["row_moe_other"]["checkpoints"]), 40)
+
+    def test_profiles_and_fp4_probes_are_separate_from_steady_state(self):
+        stamp = dict(backend="direct", length=6144)
+        extra = dict(stamp, event="device_trace", ranks=8, mode="dspark_step_graph",
+                     output_digest=self.reference[6144][1])
+        self.rows.insert(-2, extra)
+        stats = {f"{case}_{n}": [0.]*n for n in range(2, 7)
+                 for case in ("interleaved", "same_six", "with_zero")}
+        self.rows.insert(-1, dict(stamp, event="local_fp4", max_abs=stats))
+        self.assertEqual(len(validated_pairs(self.rows, [6144], 3, self.reference)), 3)
+        extra["ranks"] = 1
+        with self.assertRaisesRegex(ValueError, "profiler"):
+            validated_pairs(self.rows, [6144], 3, self.reference)
+        extra["ranks"] = 8
+        stats["same_six_6"][-1] = 1e-6
+        with self.assertRaisesRegex(ValueError, "FP4"):
+            validated_pairs(self.rows, [6144], 3, self.reference)
 
     def test_validates_order_rollback_replays_and_itl(self):
         pairs = validated_pairs(self.rows, [6144], 3, self.reference)

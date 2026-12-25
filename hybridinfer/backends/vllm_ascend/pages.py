@@ -73,13 +73,18 @@ class Pages:
         return first - 1 - self.pinned, tuple(tables), copies, clear, contiguous
 
     @contextmanager
-    def reserve(self, end, *, reuse=False, pin=False):
+    def reserve(self, end, *, reuse=False, pin=False, cache_tokens=None):
         if self.end:
             raise RuntimeError("KV pages already reserved")
         if not 0 < end <= self.capacity:
             raise ValueError("request exceeds model capacity")
         if (reuse and (not self.pinned or end <= self.prefix)) or (pin and (self.pinned or reuse)):
             raise ValueError("invalid pinned KV request")
+        if cache_tokens is not None:
+            if (not pin or type(cache_tokens) is not int or not 0 < cache_tokens <= end
+                    or cache_tokens % 128 or end - cache_tokens > min(128, self.max_step)
+                    or any(cache_tokens % g.block_size for g in self.groups if not g.ring)):
+                raise ValueError("cache_tokens must select complete DS41 pages with at most 128 warmup rows")
         count, tables, copies, clear, contiguous = self._plan(end, reuse)
         if copies and self.copy_block is None:
             raise RuntimeError("prefix needs a private tail or ring copy")
@@ -98,7 +103,15 @@ class Pages:
             if pin:
                 if self.committed != end:
                     raise RuntimeError("cannot publish an incomplete prefix")
-                self.pinned, self.prefix, self._snapshot = count, end, tables
+                if cache_tokens is None:
+                    self.pinned, self.prefix, self._snapshot = count, end, tables
+                else:
+                    # A stock APC hit has no C2 ring. These cuts close every
+                    # compression group. Never expose the extra warmup rows.
+                    # Reserve the full physical range to avoid reusing holes.
+                    self._snapshot = tuple(() if g.ring else ids[:cache_tokens // g.block_size]
+                                           for g, ids in zip(self.groups, tables, strict=True))
+                    self.pinned, self.prefix = count, cache_tokens
         finally:
             self._bases = None
             self.end = self.live = self.committed = 0

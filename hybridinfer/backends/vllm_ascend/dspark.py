@@ -70,8 +70,8 @@ class Draft:
     def store(self, positions, slots, *aux):
         joined = torch.cat(aux, dim=-1)
         states = self.model.combine_hidden_states(joined)
-        # Overwrite only rows whose tokens have been verified. Stale candidate
-        # slots beyond the new sequence length are invisible to the next step.
+        # Separate commits write accepted rows. Inline replay may stage six
+        # private candidates, but only the committed prefix is visible later.
         self.model.precompute_and_store_context_kv(
             states, positions, [slots[row].int() for row in self.rows])
         return ()

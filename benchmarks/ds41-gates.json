@@ -1,0 +1,414 @@
+{
+  "scenario": {
+    "model": "DeepSeek-V4.1-Flash-1017",
+    "device": "Ascend950DT",
+    "topology": "TP8",
+    "dtype": "FP8/MXFP4",
+    "case": "warm repeat + English and Chinese probes",
+    "batches": [
+      1
+    ],
+    "lengths_k": [
+      6,
+      16,
+      64,
+      128,
+      256
+    ],
+    "output_tokens": [
+      64,
+      32
+    ],
+    "timing": "rank0 packet delivery after first token",
+    "reference": "vLLM-Ascend-Stock"
+  },
+  "gates": {
+    "min_gain": 0.01,
+    "min_prefix_hit": 0.95,
+    "max_p95_growth": 0.05
+  },
+  "topics": [
+    "quality",
+    "prefix"
+  ],
+  "candidates": [
+    {
+      "name": "rowfix",
+      "hypothesis": "Isolate changes in T6 FP4 reduction from token parity with the full engine.",
+      "observations": [
+        {
+          "issue": "quality",
+          "cases": [
+            [
+              "prefix",
+              119,
+              10
+            ]
+          ],
+          "file": "ds41-rowfix.jsonl.gz",
+          "sha256": "c0c8a6ac1869e8b9cdf7d2a28638447be3dfce879d74f0bc669c7b7a842f6d65"
+        }
+      ]
+    },
+    {
+      "name": "inline",
+      "hypothesis": "Remove the second graph launch with private speculative KV writes.",
+      "observations": [
+        {
+          "issue": "quality",
+          "cases": [
+            [
+              "prefix",
+              119,
+              21
+            ],
+            [
+              "prefix",
+              93,
+              5
+            ],
+            [
+              7040,
+              119,
+              21
+            ],
+            [
+              7040,
+              93,
+              5
+            ],
+            [
+              6912,
+              119,
+              10
+            ],
+            [
+              6784,
+              119,
+              10
+            ],
+            [
+              6784,
+              93,
+              5
+            ],
+            [
+              6144,
+              119,
+              20
+            ],
+            [
+              6144,
+              93,
+              9
+            ],
+            [
+              0,
+              119,
+              16
+            ]
+          ],
+          "file": "ds41-inline.jsonl.gz",
+          "sha256": "25c095480bd1f0ba9d9468fdcf4fef30999ba0922d3da89bd10e29d74bb9c188"
+        },
+        {
+          "issue": "quality",
+          "cases": [
+            [
+              "prefix",
+              119,
+              21
+            ],
+            [
+              "prefix",
+              93,
+              5
+            ],
+            [
+              7040,
+              119,
+              21
+            ],
+            [
+              7040,
+              93,
+              5
+            ],
+            [
+              6912,
+              119,
+              10
+            ],
+            [
+              6784,
+              119,
+              10
+            ],
+            [
+              6784,
+              93,
+              5
+            ],
+            [
+              6144,
+              119,
+              20
+            ],
+            [
+              6144,
+              93,
+              9
+            ],
+            [
+              0,
+              119,
+              16
+            ]
+          ],
+          "file": "ds41-inline.boundaries.jsonl.gz",
+          "sha256": "e3d61d5d7a9dc7feb98df64280167106337ab29f606fff8b79a6ace129cfeeaf"
+        }
+      ]
+    },
+    {
+      "name": "heads",
+      "hypothesis": "Combine inline commit with sharded vocabulary and integrated round inputs.",
+      "observations": [
+        {
+          "issue": "quality",
+          "cases": [
+            [
+              "prefix",
+              119,
+              21
+            ],
+            [
+              "prefix",
+              93,
+              5
+            ],
+            [
+              7040,
+              119,
+              21
+            ],
+            [
+              7040,
+              93,
+              5
+            ],
+            [
+              6912,
+              119,
+              10
+            ],
+            [
+              6784,
+              119,
+              10
+            ],
+            [
+              6784,
+              93,
+              5
+            ],
+            [
+              6144,
+              119,
+              20
+            ],
+            [
+              6144,
+              93,
+              9
+            ],
+            [
+              0,
+              119,
+              16
+            ]
+          ],
+          "file": "ds41-heads.jsonl.gz",
+          "sha256": "615718c8c8b664694547d1d5f2e627e82b1665a9fa517552db90ab8c21545994"
+        },
+        {
+          "issue": "quality",
+          "cases": [
+            [
+              "prefix",
+              119,
+              21
+            ],
+            [
+              "prefix",
+              93,
+              5
+            ],
+            [
+              7040,
+              119,
+              21
+            ],
+            [
+              7040,
+              93,
+              5
+            ],
+            [
+              6912,
+              119,
+              10
+            ],
+            [
+              6784,
+              119,
+              10
+            ],
+            [
+              6784,
+              93,
+              5
+            ],
+            [
+              6144,
+              119,
+              20
+            ],
+            [
+              6144,
+              93,
+              9
+            ],
+            [
+              0,
+              119,
+              16
+            ]
+          ],
+          "file": "ds41-heads.boundaries.jsonl.gz",
+          "sha256": "232baa6ef620fa37413a85307b219ba9bd0f3e2b0939ef889a666bb0fa3d37ff"
+        }
+      ]
+    },
+    {
+      "name": "compiled",
+      "hypothesis": "Keep the decoder graph unchanged while compiling the variable-sized target prefill.",
+      "observations": [
+        {
+          "issue": "quality",
+          "cases": [
+            [
+              "prefix",
+              119,
+              21
+            ],
+            [
+              "prefix",
+              93,
+              5
+            ],
+            [
+              7040,
+              119,
+              21
+            ],
+            [
+              7040,
+              93,
+              5
+            ],
+            [
+              6912,
+              119,
+              10
+            ],
+            [
+              6784,
+              119,
+              10
+            ],
+            [
+              6784,
+              93,
+              5
+            ],
+            [
+              6144,
+              119,
+              20
+            ],
+            [
+              6144,
+              93,
+              9
+            ],
+            [
+              0,
+              119,
+              16
+            ]
+          ],
+          "file": "ds41-compiled.jsonl.gz",
+          "sha256": "e4f95fe8a2db7ed78436cbed76132503ea4047ece4a6a75e90caa6b9231bc8d4"
+        },
+        {
+          "issue": "quality",
+          "cases": [
+            [
+              "prefix",
+              119,
+              21
+            ],
+            [
+              "prefix",
+              93,
+              5
+            ],
+            [
+              7040,
+              119,
+              21
+            ],
+            [
+              7040,
+              93,
+              5
+            ],
+            [
+              6912,
+              119,
+              10
+            ],
+            [
+              6784,
+              119,
+              10
+            ],
+            [
+              6784,
+              93,
+              5
+            ],
+            [
+              6144,
+              119,
+              20
+            ],
+            [
+              6144,
+              93,
+              9
+            ],
+            [
+              0,
+              119,
+              16
+            ]
+          ],
+          "file": "ds41-compiled.boundaries.jsonl.gz",
+          "sha256": "232baa6ef620fa37413a85307b219ba9bd0f3e2b0939ef889a666bb0fa3d37ff"
+        }
+      ]
+    }
+  ]
+}

@@ -378,7 +378,7 @@ def audit_candidate_single(data, original, ref):
                 row[f"{arm}_{limit}_tpot_ms"] = mean(t["tpot"][0] for t in runs)
                 row[f"{arm}_{limit}_ttft_ms"] = mean(t["first"][0]-t["begin"] for t in runs)
                 dist = delivery_metrics(delivery(x,0) for x in runs)
-                for key in ("itl_p50_ms","itl_p95_ms","itl_p99_ms","amortized_itl_p95_ms",
+                for key in ("itl_ms","decode_rounds","tokens_per_round","itl_p50_ms","itl_p95_ms","itl_p99_ms","amortized_itl_p95_ms",
                             "packet_gap_p95_ms","acceptance","raw_acceptance","emitted_per_packet"):
                     row[f"{arm}_{limit}_{key}"] = dist[key]
         summary.append(row)
@@ -423,10 +423,11 @@ def compare_delivery(events, experiment):
             result.update({arm+"_"+k:v for k,v in metrics.items()})
         old,new = counts["stock"],counts["tuned"]
         gap = new["packet_gap_mean_ms"]/old["packet_gap_mean_ms"]
-        output = new["emitted_per_packet"]/old["emitted_per_packet"]
-        ratio = new["itl_mean_ms"]/old["itl_mean_ms"]
-        require(isclose(gap/output,ratio,rel_tol=1e-9),"interval decomposition mismatch")
-        result.update(packet_gap_ratio=gap,output_ratio=output,itl_ratio=ratio,
+        itl = new["itl_ms"]/old["itl_ms"]
+        output = new["tokens_per_round"]/old["tokens_per_round"]
+        tpot = new["itl_mean_ms"]/old["itl_mean_ms"]  # legacy per-token arrival mean
+        require(isclose(itl/output,tpot,rel_tol=1e-9),"interval decomposition mismatch")
+        result.update(packet_gap_ratio=gap,output_ratio=output,itl_ratio=itl,tpot_ratio=tpot,
                       acceptance_delta=new["acceptance"]-old["acceptance"])
         rows.append(result)
     return rows

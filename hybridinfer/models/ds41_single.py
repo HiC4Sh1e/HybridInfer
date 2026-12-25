@@ -5,7 +5,7 @@ from time import perf_counter_ns
 
 import torch
 
-from ..core.timing import delivery_stats
+from ..core.timing import delivery_stats, round_timing
 from .ds41 import digest
 
 
@@ -98,6 +98,21 @@ class DS41Single:
             return self._key
 
     @torch.inference_mode()
+    def pin_pages(self, token_ids, cache_tokens):
+        """Populate full DS41 pages from one warm prompt, excluding its last partial block."""
+        ids = _tokens(token_ids)
+        if type(cache_tokens) is not int:
+            raise ValueError("cache_tokens must be an integer")
+        with self._exclusive():
+            if self._prefix:
+                raise ValueError("unpin the existing prefix first")
+            with self._lease(len(ids), pin=True, cache_tokens=cache_tokens):
+                self._prefill(ids, pin=True)
+            self._prefix = ids[:cache_tokens]
+            self._key = digest(self._prefix)
+            return self._key
+
+    @torch.inference_mode()
     def unpin(self):
         with self._exclusive():
             self.target.pages.unpin()
@@ -180,6 +195,7 @@ class DS41Single:
             stats["speculative_decoding"] = dict(
                 draft_tokens=proposed, accepted_tokens=accepted, corrections=corrected, rounds=rounds,
                 draft_acceptance_rate=accepted/proposed if proposed else None)
+        stats.update(round_timing(stats["packets"], stats["speculative_decoding"]))
         return dict(backend=self.backend, token_ids=[result] if nested else result,
                     finish_reason=reason, cache_hits=[hits], stats=stats)
 

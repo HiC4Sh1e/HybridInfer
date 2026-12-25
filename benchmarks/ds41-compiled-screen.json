@@ -1,0 +1,296 @@
+{
+  "gates": {
+    "required": [
+      [
+        "repeat",
+        6144,
+        1
+      ],
+      [
+        "repeat",
+        16384,
+        1
+      ],
+      [
+        "repeat",
+        65536,
+        1
+      ],
+      [
+        "repeat",
+        131072,
+        1
+      ],
+      [
+        "repeat",
+        262144,
+        1
+      ]
+    ],
+    "min_gain": 0.01,
+    "min_prefix_hit": 0.95,
+    "max_p95_growth": 0.05
+  },
+  "evaluation": {
+    "cases": [
+      {
+        "case": [
+          "repeat",
+          6144,
+          1
+        ],
+        "gain": 0.1119208898742825,
+        "paired_ci95": [
+          0.1068453766826084,
+          0.11575659300447216
+        ],
+        "baseline_ms": 0.8031239682539683,
+        "candidate_ms": 0.7132376190476191,
+        "p95_growth": -0.10282296375841293,
+        "rejections": [],
+        "passed": true
+      },
+      {
+        "case": [
+          "repeat",
+          16384,
+          1
+        ],
+        "gain": 0.12499842586675836,
+        "paired_ci95": [
+          0.1098382058934565,
+          0.15152732170140626
+        ],
+        "baseline_ms": 0.8243387619047621,
+        "candidate_ms": 0.7212977142857142,
+        "p95_growth": -0.0995487072844673,
+        "rejections": [],
+        "passed": true
+      },
+      {
+        "case": [
+          "repeat",
+          65536,
+          1
+        ],
+        "gain": 0.08944395250324433,
+        "paired_ci95": [
+          0.049551647392650944,
+          0.11293889099607646
+        ],
+        "baseline_ms": 0.8285571746031746,
+        "candidate_ms": 0.7544477460317459,
+        "p95_growth": -0.0978561881849771,
+        "rejections": [],
+        "passed": true
+      },
+      {
+        "case": [
+          "repeat",
+          131072,
+          1
+        ],
+        "gain": 0.11887221505197854,
+        "paired_ci95": [
+          0.10840169883142503,
+          0.13609623480513522
+        ],
+        "baseline_ms": 0.861339492063492,
+        "candidate_ms": 0.7589501587301587,
+        "p95_growth": -0.09677378298286676,
+        "rejections": [],
+        "passed": true
+      },
+      {
+        "case": [
+          "repeat",
+          262144,
+          1
+        ],
+        "gain": 0.10277598448653502,
+        "paired_ci95": [
+          0.09106010019350974,
+          0.1103904314068972
+        ],
+        "baseline_ms": 0.8365983809523809,
+        "candidate_ms": 0.7506161587301587,
+        "p95_growth": -0.09578191351713661,
+        "rejections": [],
+        "passed": true
+      }
+    ],
+    "identity": "f6d51f7d6a4015b00c503bf73a37de42103955cea6ad62cf69e77b1357d1b97d",
+    "worst_case_gain": 0.08944395250324433,
+    "screen_passed": true,
+    "scope": "resident",
+    "pairs": 5
+  },
+  "repeat_screen_passed": true,
+  "greedy_parity": false,
+  "passed_with_stock": false,
+  "eligible_with_boundaries": false,
+  "stock_parity": {
+    "passed": false,
+    "checks": [
+      {
+        "suffix": 119,
+        "reference": "vLLM-Ascend-Stock",
+        "candidate": "vLLM-Ascend-Direct",
+        "exact": false,
+        "first_difference": 20,
+        "tokens": 32,
+        "stock_cached": 7040,
+        "direct_cached": 7040,
+        "stock_digest": "ae1dce05b252128d9de6247fddfade6f8f98869942eee9c9fc1c2e13dcdbf59e",
+        "direct_digest": "d086ea581c2fbe1befe57d0b1ad6d3b218910e1c31a9d56b57fb48a12f2ac888"
+      },
+      {
+        "suffix": 93,
+        "reference": "vLLM-Ascend-Stock",
+        "candidate": "vLLM-Ascend-Direct",
+        "exact": false,
+        "first_difference": 4,
+        "tokens": 32,
+        "stock_cached": 7040,
+        "direct_cached": 7040,
+        "stock_digest": "e9ecde011ff6577c8fa1e89043125824e0dc7671e02c2ba0779e45f04def567b",
+        "direct_digest": "be8986fcb2fe426258ee22ebed30f2064d740240227c623593dda0abc018a2d3"
+      }
+    ]
+  },
+  "boundary_parity": {
+    "passed": false,
+    "checks": [
+      {
+        "prefix": 7040,
+        "suffix": 119,
+        "reference": "vLLM-Ascend-Stock",
+        "candidate": "vLLM-Ascend-Direct",
+        "exact": false,
+        "first_difference": 20,
+        "tokens": 32,
+        "stock_cached": 7040,
+        "direct_cached": 7040,
+        "stock_digest": "985a7476ee2b8b4f9bfcee7fe3cc6b186e36f51f91e80e417b1dba6029396cd1",
+        "direct_digest": "d086ea581c2fbe1befe57d0b1ad6d3b218910e1c31a9d56b57fb48a12f2ac888"
+      },
+      {
+        "prefix": 7040,
+        "suffix": 93,
+        "reference": "vLLM-Ascend-Stock",
+        "candidate": "vLLM-Ascend-Direct",
+        "exact": false,
+        "first_difference": 4,
+        "tokens": 32,
+        "stock_cached": 7040,
+        "direct_cached": 7040,
+        "stock_digest": "e9ecde011ff6577c8fa1e89043125824e0dc7671e02c2ba0779e45f04def567b",
+        "direct_digest": "be8986fcb2fe426258ee22ebed30f2064d740240227c623593dda0abc018a2d3"
+      },
+      {
+        "prefix": 6912,
+        "suffix": 119,
+        "reference": "vLLM-Ascend-Stock",
+        "candidate": "vLLM-Ascend-Direct",
+        "exact": false,
+        "first_difference": 9,
+        "tokens": 32,
+        "stock_cached": 6912,
+        "direct_cached": 6912,
+        "stock_digest": "706add2eadeae1fd21c7c02327836c6a97a859887559acb664e0c2366ba26829",
+        "direct_digest": "548160796d791997c7beeee5843a803a9f26c7ea28e98c9bc3e62e43696f0819"
+      },
+      {
+        "prefix": 6912,
+        "suffix": 93,
+        "reference": "vLLM-Ascend-Stock",
+        "candidate": "vLLM-Ascend-Direct",
+        "exact": true,
+        "first_difference": null,
+        "tokens": 32,
+        "stock_cached": 6912,
+        "direct_cached": 6912,
+        "stock_digest": "e9ecde011ff6577c8fa1e89043125824e0dc7671e02c2ba0779e45f04def567b",
+        "direct_digest": "e9ecde011ff6577c8fa1e89043125824e0dc7671e02c2ba0779e45f04def567b"
+      },
+      {
+        "prefix": 6784,
+        "suffix": 119,
+        "reference": "vLLM-Ascend-Stock",
+        "candidate": "vLLM-Ascend-Direct",
+        "exact": false,
+        "first_difference": 9,
+        "tokens": 32,
+        "stock_cached": 6784,
+        "direct_cached": 6784,
+        "stock_digest": "ae1dce05b252128d9de6247fddfade6f8f98869942eee9c9fc1c2e13dcdbf59e",
+        "direct_digest": "4011e5a2377dd7f5032f4212ec970c306e429c29c734c418d810d85a137415fb"
+      },
+      {
+        "prefix": 6784,
+        "suffix": 93,
+        "reference": "vLLM-Ascend-Stock",
+        "candidate": "vLLM-Ascend-Direct",
+        "exact": false,
+        "first_difference": 4,
+        "tokens": 32,
+        "stock_cached": 6784,
+        "direct_cached": 6784,
+        "stock_digest": "e9ecde011ff6577c8fa1e89043125824e0dc7671e02c2ba0779e45f04def567b",
+        "direct_digest": "be8986fcb2fe426258ee22ebed30f2064d740240227c623593dda0abc018a2d3"
+      },
+      {
+        "prefix": 6144,
+        "suffix": 119,
+        "reference": "vLLM-Ascend-Stock",
+        "candidate": "vLLM-Ascend-Direct",
+        "exact": false,
+        "first_difference": 19,
+        "tokens": 32,
+        "stock_cached": 6144,
+        "direct_cached": 6144,
+        "stock_digest": "b65a10c4de896539c4cd619a479e53e0d651513e6d37f05b87a81963dd3de77a",
+        "direct_digest": "11abb8e8cd3cec5d121edced317b4a82ee2b04daa1b21fbb979cb35ff38f3512"
+      },
+      {
+        "prefix": 6144,
+        "suffix": 93,
+        "reference": "vLLM-Ascend-Stock",
+        "candidate": "vLLM-Ascend-Direct",
+        "exact": false,
+        "first_difference": 8,
+        "tokens": 32,
+        "stock_cached": 6144,
+        "direct_cached": 6144,
+        "stock_digest": "52e49f0d9b8e258b2d441d785d611ff49ffe643289d626dde770b8208336283d",
+        "direct_digest": "e9ecde011ff6577c8fa1e89043125824e0dc7671e02c2ba0779e45f04def567b"
+      },
+      {
+        "prefix": 0,
+        "suffix": 119,
+        "reference": "vLLM-Ascend-Stock",
+        "candidate": "vLLM-Ascend-Direct",
+        "exact": false,
+        "first_difference": 15,
+        "tokens": 32,
+        "stock_cached": 0,
+        "direct_cached": 0,
+        "stock_digest": "a2df85fa9e8ba19dcfe99d8a47f6f5f156f9b6b1be0b9b6827044e19cafe6cc7",
+        "direct_digest": "11abb8e8cd3cec5d121edced317b4a82ee2b04daa1b21fbb979cb35ff38f3512"
+      },
+      {
+        "prefix": 0,
+        "suffix": 93,
+        "reference": "vLLM-Ascend-Stock",
+        "candidate": "vLLM-Ascend-Direct",
+        "exact": true,
+        "first_difference": null,
+        "tokens": 32,
+        "stock_cached": 0,
+        "direct_cached": 0,
+        "stock_digest": "e9ecde011ff6577c8fa1e89043125824e0dc7671e02c2ba0779e45f04def567b",
+        "direct_digest": "e9ecde011ff6577c8fa1e89043125824e0dc7671e02c2ba0779e45f04def567b"
+      }
+    ]
+  }
+}

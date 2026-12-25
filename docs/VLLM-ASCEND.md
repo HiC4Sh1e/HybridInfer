@@ -130,6 +130,6 @@ python benchmarks/vllm_ds41.py "$DS41_MODEL" --tpot41 ../tpot41 --input-only
 python benchmarks/vllm_ds41.py "$DS41_MODEL" --tpot41 ../tpot41 --length 6144 --repeats 2 --output smoke.jsonl
 ```
 
-该脚本对齐第 0 槽的重复序列。加载后先预热一次，再复测。首 token 时间从提交开始。TPOT 用首末 token 间隔除以输出数减一。ITL 按控制器收到每次增量输出的时间戳还原，包内其余间隔为零。只有一枚 token 时，TPOT 和 ITL 分位数为空。投机接受率来自 vLLM 的每请求计数，缺失保留空值。包数不等于验证轮数。计时包含 vLLM 调度及进程间传输，与先前 rank 0 直接读预测包的基准不同。
+该脚本对齐第 0 槽的重复序列。加载后先预热一次，再复测。首 token 时间从提交开始。TPOT 用首末 token 间隔除以输出数减一。ITL 用首末 token 时间差除以首 token 后的实际验证轮数。完整引擎优先读取验证直方图。仅有增量包时按首包之后的交付次数估算，标记为 `itl_estimated`。逐 token 交付间隔另算，同包后续间隔为零。只有一枚 token 时，TPOT、ITL 和间隔分位数均为空。投机接受率来自 vLLM 的每请求计数，缺失保留空值。包数不等于验证轮数。计时包含 vLLM 调度及进程间传输，与先前 rank 0 直接读预测包的基准不同。
 
 设备运行前的验证结果见[实验记录](../benchmarks/DS41-VLLM.md)。输入摘要通过、设备编译通过、最终输出一致、专用内核实际命中和端到端提速需要分别核实。

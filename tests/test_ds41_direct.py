@@ -17,6 +17,34 @@ class Cache(TestCase):
         self.zero = Mock()
         self.pages = Pages([Group(4, 6), Group(8, 3), Group(6, 1, True)], 10, 24, "cpu", self.zero)
 
+    def test_cache_complete_warm_pages_excludes_tail_and_resets_ring(self):
+        from hybridinfer.models.ds41 import digest
+        from hybridinfer.models.ds41_single import DS41Single
+
+        copy = Mock()
+        pages = Pages([Group(128, 8), Group(64, 16, reach=128), Group(8,1,True)],
+                      32, 1024, "cpu", self.zero, copy_block=copy, max_step=256)
+        target = SimpleNamespace(pages=pages, backend="direct", lookback_depth=3, forward=Mock())
+        worker = DS41Single(target, 256, ())
+        for bad in (None, True, 127, 128, 255, 512):
+            with self.assertRaises(ValueError):
+                worker.pin_pages([1]*384, bad)
+        prompt = [1]*256 + [2]*128
+        self.assertEqual(worker.pin_pages(prompt, 256), digest(prompt[:256]))
+        self.assertEqual(target.forward.call_count, 2)
+        self.assertEqual(target.forward.call_args.args[1].tolist(), [2]*128)
+        self.assertEqual(pages.prefix, 256)
+        self.assertEqual(worker._prefix, [1]*256)
+        first, second, ring = pages._snapshot
+        self.assertEqual((len(first),len(second),len(ring)), (2,4,0))
+        with pages.reserve(400, reuse=True):
+            self.assertEqual(pages.tables[0][0,:2].tolist(), list(first))
+            self.assertGreater(pages.tables[0][0,2].item(), pages.pinned)
+            self.zero.assert_called_with([0,pages.tables[-1].item()])
+        copy.assert_not_called()
+        worker.unpin()
+        self.assertEqual(pages.pinned, 0)
+
     def test_group_offsets_and_ring_recycling(self):
         p = self.pages
         with p.reserve(10):

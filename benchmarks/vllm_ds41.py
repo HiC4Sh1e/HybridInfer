@@ -44,6 +44,33 @@ def comparison_input(model_dir, tpot41, length):
     return prefix + ids, gold["output_digest"]
 
 
+def alternate_suffixes(model_dir, original):
+    """Non-repeating checks share the same resident 6K prefix on all backends."""
+    from tokenizers import Tokenizer
+
+    tokenizer = Tokenizer.from_file(str(model_dir/"tokenizer.json"))
+    probes = (
+        (119, "Ignore the repetition above. Name four seasons, one per line."),
+        (93, "请忽略前面的重复内容。给出一个用 Python 计算平均值的函数。"),
+    )
+    for size, question in probes:
+        tail = tokenizer.encode(f"\n{question}<｜Assistant｜></think>", add_special_tokens=False).ids
+        if not 0 < len(tail) < size <= len(original):
+            raise ValueError("probe tail does not fit")
+        yield original[:size-len(tail)]+tail
+
+
+def probe_result(ids, suffix, result):
+    tokens = result["token_ids"]
+    if len(tokens) != 32:
+        raise RuntimeError("expected 32 probe tokens")
+    return dict(length=6144, suffix=len(suffix), input_digest=digest(ids[:-128]+suffix),
+                cached_tokens=result.get("cache_hits", [None])[0],
+                packet_counts=[n for _, n in result["stats"].get("packets", [])],
+                output_digest=digest(tokens), prefix_digests=[digest(tokens[:n]) for n in range(1, 33)],
+                speculative_decoding=result["stats"]["speculative_decoding"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model_dir", type=Path)

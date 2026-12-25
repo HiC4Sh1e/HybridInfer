@@ -22,6 +22,37 @@ def finish_tail(network, output):
     return model.norm(result[0]), result[1]
 
 
+class TokenExchange(TensorGraphs):
+    """Synchronous B1 replay. Only Python ints escape the pinned host buffers."""
+
+    def __init__(self, operation):
+        super().__init__(operation, 1, warm_on_caller=True)
+        self.host = None
+
+    def exchange(self, values, device):
+        if self.host is None:
+            src = torch.empty(len(values), device="cpu", pin_memory=True, dtype=torch.int32)
+            dst = torch.empty(11, device="cpu", pin_memory=True, dtype=torch.int32)
+            self.host = (src, src.numpy(), dst)
+        src, view, dst = self.host
+        view[:] = values
+        stream = torch.npu.current_stream(device)
+        entry = self.entries.get(self._key(None, device, stream, (src,)))
+        if entry is None:
+            # Use the ordinary warmup/capture path when the stream changes.
+            tokens, = self(src.to(device))
+            return tokens.tolist()
+        output, = entry.outputs
+        if output.shape != dst.shape or output.dtype != dst.dtype:
+            raise RuntimeError("expected five proposals and six target predictions")
+        entry.inputs[0].copy_(src, non_blocking=True)
+        entry.graph.replay()
+        dst.copy_(output, non_blocking=True)
+        stream.synchronize()
+        self.replays += 1
+        return dst.tolist()
+
+
 class StepGraphs:
     """One immutable rank layout, dynamic positions, history, lengths and page contents."""
 
@@ -33,7 +64,9 @@ class StepGraphs:
         self.noise = torch.full((4,), rank.draft.noise, dtype=torch.int32, device=rank.pages.device)
         self.graphs = {phase: TensorGraphs(op, 1, warm_on_caller=True)
                        for phase, op in (("draft_step", self._draft), ("verify_step", self._verify),
-                                        ("round", self._round), ("context", self._context))}
+                                        ("round", self._round), ("round_heads", self._round),
+                                        ("context", self._context))}
+        self.graphs.update(inline=TokenExchange(self._round), inline_heads=TokenExchange(self._round))
 
     def _context(self, positions, slots, *aux):
         # Repeated writes during capture touch only six already-committed
@@ -59,12 +92,17 @@ class StepGraphs:
         # A single host update drives both models. Only tensors derived from
         # this input or from stable, rank-owned tables may change on replay.
         depth = self.rank.lookback_depth
-        positions = self.offsets + packed[:1].long()
-        anchor = packed[1:2].contiguous().clone()
-        history = packed[2:2+depth].clone().view(1, depth)
+        if self.rank.inline_context and self.rank.sharded_heads and self.rank.fused_round_io:
+            from .triton_round import prepare
+            positions, slots, inputs, history = prepare(packed, self.rank.pages, self.rank.draft.noise)
+            anchor = inputs[:1]
+        else:
+            positions = self.offsets + packed[:1].long()
+            anchor = packed[1:2].contiguous().clone()
+            history = packed[2:2+depth].clone().view(1, depth)
+            slots = self.rank.pages.indexed_slots(positions)
+            inputs = torch.cat((anchor, self.noise))
         overrides = packed[-5:]
-        slots = self.rank.pages.indexed_slots(positions)
-        inputs = torch.cat((anchor, self.noise))
         proposals, = self.rank._execute("draft", inputs, positions[:5], None, self.rank.pages.capacity,
                                         slots[:, :5], 5, graph_query=self.queries[5])
         # Allow the terminal validation probe to force a rejection without
@@ -73,7 +111,11 @@ class StepGraphs:
         verification = torch.cat((anchor, proposals))
         predicted, *aux = self.rank._execute("verify", verification, positions, history, self.rank.pages.capacity,
                                              slots, 6, graph_query=self.queries[6])
-        return torch.cat((proposals, predicted)), positions, slots, *aux
+        tokens = torch.cat((proposals, predicted))
+        if self.rank.inline_context:
+            self.rank.store_candidates(positions, slots, *aux)
+            return (tokens,)
+        return tokens, positions, slots, *aux
 
     def round(self, anchor, start, history, *, overrides=None):
         pages = self.rank.pages
@@ -83,10 +125,23 @@ class StepGraphs:
         overrides = [-1]*5 if overrides is None else overrides
         if len(overrides) != 5 or any(type(t) is not int or not -1 <= t < 129280 for t in overrides):
             raise ValueError("expected five optional verification candidates")
-        packed = torch.tensor([start, anchor, *history, *overrides], dtype=torch.int32, device=pages.device)
-        tokens, positions, slots, *aux = self.graphs["round"](packed)
-        self.rank.draft.stage((None, aux), positions, slots)
-        values = self.rank._read(tokens)
+        inputs = [start, anchor, *history, *overrides]
+        key = "inline" if self.rank.inline_context else "round"
+        if self.rank.sharded_heads:
+            key += "_heads"
+        if self.rank.inline_context and self.rank.pinned_round:
+            values = self.graphs[key].exchange(inputs, pages.device)
+            if min(values) < 0 or max(values) >= 129280:
+                raise RuntimeError("invalid DS41 round output")
+        else:
+            packed = torch.tensor(inputs, dtype=torch.int32, device=pages.device)
+            tokens, *state = self.graphs[key](packed)
+            if not self.rank.inline_context:
+                positions, slots, *aux = state
+                self.rank.draft.stage((None, aux), positions, slots)
+            values = self.rank._read(tokens)
+        if self.rank.inline_context:
+            self.rank.inline_start = start
         return values[:5], values[5:]
 
     def run(self, phase, ids, positions, history, slots, logits):

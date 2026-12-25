@@ -30,13 +30,17 @@ class TensorGraphs:
     def __call__(self, *args):
         return self._execute(self.operation, args, None)
 
+    @staticmethod
+    def _key(tag, device, current, args):
+        return (tag, device, current.npu_stream, tuple((tuple(x.shape), x.dtype) for x in args))
+
     def _execute(self, run, args, tag):
         ids = args[0]
         if ids.device.type != "npu" or any(x.device != ids.device for x in args):
             raise ValueError("a graph needs all tensors on the same Ascend NPU")
         npu = torch.npu
         current = npu.current_stream(ids.device)
-        key = (tag, ids.device, current.npu_stream, tuple((tuple(x.shape),x.dtype) for x in args))
+        key = self._key(tag, ids.device, current, args)
         entry = self.entries.get(key)
         if entry is None:
             if len(self.entries) >= self.max_graphs:
