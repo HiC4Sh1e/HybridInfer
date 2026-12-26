@@ -86,13 +86,60 @@ def screen(samples, arms, n, prefix, a, b):
                 scope="resident", pairs=len(pairs))
 
 
+def probe_order(records):
+    """Check the equal-predecessor probes, including an independent final local."""
+    probes = [r for r in records if r["event"] == "probe_order"]
+    tags = ("en", "zh_after_en", "zh_after_zh")
+    expected = [(i, mode, tag) for i, mode in enumerate(
+        ("local", "rows", "l24", "shared", "local"), 1) for tag in tags]
+    stats = []
+    for n in sorted({r["length"] for r in probes}):
+        samples = [r for r in probes if r["length"] == n]
+        if [(r["rep"],r["mode"],r["tag"]) for r in samples] != expected:
+            raise ValueError("missing or reordered probe")
+        for row in samples:
+            tag = row["tag"]
+            last = 119 if tag == "en" else 93
+            if row["suffix"] != last or row["hits"] != n-128:
+                raise ValueError("unexpected probe token count")
+            left, pos = records[0]["tokens"]-1, 1024+n-128+last
+            for at, acc, k in row["rounds"]:
+                if at != pos or not 0 <= acc <= 5 or not 0 < k == min(acc+1,left):
+                    raise ValueError("invalid probe cursor")
+                left -= k
+                pos += acc+1
+            if left:
+                raise ValueError("incomplete probe delivery")
+            same = samples[tags.index(tag)]
+            first = samples[0 if last == 119 else 1]
+            for ref,entry in ((same,row),(first,row["vs_first"])):
+                diff = entry["first_difference"]
+                if not (ref["prompt"] == row["prompt"] and
+                        (diff is None) == (ref["ids"] == row["ids"]) and
+                        (diff is None or 1 <= diff <= records[0]["tokens"]) and
+                        entry["same_rounds"] == (ref["rounds"] == row["rounds"])):
+                    raise ValueError("inconsistent probe comparison")
+        for tag in tags:
+            s = [r for r in samples if r["tag"]==tag]
+            stats.append(dict(length=n, tag=tag, output_variants=len({r["ids"] for r in s}),
+                              same_rounds=all(r["same_rounds"] for r in s),
+                              local_repeat_ok=s[-1]["ids"]==s[0]["ids"] and s[-1]["same_rounds"],
+                              differs_from_first=sum(r["vs_first"]["first_difference"] is not None for r in s),
+                              first_differences=[r["first_difference"] for r in s],
+                              rounds=[len(r["rounds"]) for r in s]))
+    return stats
+
+
 def analyze(records, folder):
     if records[0]["event"]!="loaded" or records[0]["ranks"]!=8:
         raise ValueError("invalid header")
-    if records[0]["revision"] != "241bc55346e30d94a2f7b1467bee33129d0c062d":
+    five = records[0].get("profile")=="five"
+    revision = ("66e099a4f36d3f59a108edb8943033993e4aaaf0" if five else
+                "241bc55346e30d94a2f7b1467bee33129d0c062d")
+    if records[0]["revision"] != revision:
         raise ValueError("unexpected stock graph revision")
     tokens = records[0]["tokens"]
-    if tokens < MIN_OUTPUT or records[0]["graphs"]!=2:
+    if tokens < MIN_OUTPUT or records[0]["graphs"]!=(1 if five else 2):
         raise ValueError("wrong per-request length or graph count")
     gold = digest(repeat_reference(tokens))
     archived = read(ROOT / "ds41-stock-1k-four.jsonl.gz")
@@ -102,6 +149,11 @@ def analyze(records, folder):
             audit_packets(r,tokens)
             if not r["ok"] or r["output_digest"]!=gold:
                 raise ValueError("reference mismatch")
+    ordered = probe_order(records)
+    if records[0].get("profile")=="four":
+        expected_lengths = {r["length"] for r in records if r["event"]=="prefix"}
+        if not ordered or {r["length"] for r in ordered} != expected_lengths:
+            raise ValueError("missing fixed-order probes")
     diagnostics = [r for r in records if r["event"] not in {"request","prefix"}]
     clocks = []
     results = []
@@ -110,6 +162,10 @@ def analyze(records, folder):
             clocks.append(dict(length=r["length"], mode=r["mode"], ok=r["ok"], **stages(folder, r)))
     groups = dict.fromkeys((r["group"],r["length"]) for r in records if r["event"]=="request")
     for name,n in groups:
+        if name=="audit" and not five:
+            continue  # All four-kernel audit requests are repeated warmups.
+        if five and name!="audit":
+            raise ValueError("unexpected five-kernel group")
         p = next(r for r in records if r["event"]=="prefix" and r["length"]==n)
         if p["reference"]!=gold or inputs.get(n,p["prompt"])!=p["prompt"]:
             raise ValueError("changed input or gold digest")
@@ -121,7 +177,9 @@ def analyze(records, folder):
         reps = 4 if name=="prefill" else records[0]["repeats"]
         expected = {"original","restore"} if name=="prefill" else (
             {"local","l24"} if name=="pilot" else {"local","l24","shared"})
-        if not expected.issubset(samples):
+        if five:
+            expected = {"five"}
+        if not expected.issubset(samples) or (five and set(samples)!=expected):
             raise ValueError("one or more requested test arms are missing")
         if any(len(rows)!=1+reps for rows in samples.values()):
             raise ValueError(f"incomplete group {name}/{n}")
@@ -152,7 +210,7 @@ def analyze(records, folder):
     stable = bool(shadows) and all(s["ok"] and not any(s["aa"]+s["bb"]) for s in shadows)
     differing = [(r["group"],r["length"],t["baseline"],t["candidate"])
                  for r in results for t in r["tests"] if t["same_round_count"]!=t["pairs"]]
-    return dict(results=results,diagnostics=diagnostics,clocks=clocks,
+    return dict(results=results,diagnostics=diagnostics,clocks=clocks,probe_order=ordered,
                 completed=records[-1]["event"]=="completed",scope="resident",
                 six_lengths=lengths=={6144,16384,65536,131072,262144,524288},
                 matched_replays=same_inputs,stable_shadows=stable,probe_differences=probe_bad,
