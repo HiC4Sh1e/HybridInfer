@@ -3,7 +3,7 @@ import argparse
 import csv
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal
 from pathlib import Path
 from statistics import mean
@@ -49,7 +49,7 @@ def steady_intervals(events, rounds):
                 steady_gap_before_us={k:v/scale for k,v in gaps.items()})
 
 
-def reduce_rank(rows, rounds, *, steady=False):
+def reduce_rank(rows, rounds, *, steady=False, coverage=False):
     events = []
     for r in rows:
         op = r["OP Type"]
@@ -86,8 +86,9 @@ def reduce_rank(rows, rounds, *, steady=False):
     if span != active + sum(gaps.values()):
         raise AssertionError("device timeline does not balance")
     scale = 1000*rounds
+    counts = dict(op_counts=Counter(op for _, _, op in events)) if coverage else {}
     return dict(span_us=span/scale, busy_us=active/scale, uncovered_us=(span-active)/scale,
-                tasks_per_round=len(events)/rounds,
+                tasks_per_round=len(events)/rounds, **counts,
                 op_us={k: v/scale for k,v in totals.items()},
                 gap_before_us={k: v/scale for k,v in gaps.items()},
                 **(steady_intervals(events, rounds) if steady else {}))
@@ -116,11 +117,15 @@ def summarize(folder, *, steady=False):
         for rank in range(8):
             csv_file, = (folder/f"device-{n}"/f"rank-{rank}").rglob("op_summary*.csv")
             with csv_file.open(encoding="utf-8-sig", newline="") as f:
-                ranks.append(reduce_rank(csv.DictReader(f), steps, steady=steady))
+                ranks.append(reduce_rank(csv.DictReader(f), steps, steady=steady,
+                                         coverage=record["mode"] in ("four", "five")))
         summary = dict(length=n, mode=record["mode"], rounds=steps,
                        max_span_us=round(max(r["span_us"] for r in ranks), 3))
         for key in ("span_us", "busy_us", "uncovered_us", "tasks_per_round"):
             summary[key] = round(mean(r[key] for r in ranks), 3)
+        if "op_counts" in ranks[0]:
+            # Preserve per-rank counts. A mean can hide a missing round on one rank.
+            summary["op_counts_by_rank"] = [dict(r["op_counts"]) for r in ranks]
         maps = ["op_us", "gap_before_us"]
         if steady:
             for key in ("steady_us", "steady_busy_us", "steady_gap_us"):

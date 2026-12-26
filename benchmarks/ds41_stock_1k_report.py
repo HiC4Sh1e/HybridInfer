@@ -113,6 +113,17 @@ def check_device(device, data):
               d["max_span_us"] >= d["span_us"] > 0 and d["tasks_per_round"] > 0 and
               isclose(d["span_us"], d["busy_us"]+d["uncovered_us"], abs_tol=0.002),
               "device profile does not match measured model")
+        kernels = {key for key in d["op_us"] if key.startswith("ag_")}
+        four = data["version"] == "four"
+        check(len(kernels) == (4 if four else 5) and len(d["op_counts_by_rank"]) == 8 and
+              any("je_draft_chain" in key for key in kernels) == four,
+              "unexpected stock kernel set")
+        for counts in d["op_counts_by_rank"]:
+            check(set(counts) == set(d["op_us"]) and
+                  all(counts[k] == d["rounds"] for k in kernels) and
+                  all(k in {"ZerosLike", "Fill"} and v == 1 for k,v in counts.items() if k not in kernels) and
+                  isclose(sum(counts.values())/d["rounds"], d["tasks_per_round"], abs_tol=.00051),
+                  "incomplete per-rank kernel coverage")
 
 
 def report(root=ROOT):
