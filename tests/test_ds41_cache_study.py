@@ -29,7 +29,7 @@ class CacheStudy(unittest.TestCase):
 
         worker.infer.side_effect = infer
         args = NS(namespaces=2, resets=2, no_trace=False)
-        study(worker, args, ids, digest([4]*64), suffixes, emit)
+        study(worker, args, ids, digest([4]*1024), suffixes, emit)
         self.assertEqual(worker.reset_prefix_cache.call_count, 2)
         self.assertEqual(len(entries), 56)
         self.assertEqual([row["case"] for row in entries[::8]], [c for c, _, _ in conditions(2, 2)])
@@ -41,7 +41,7 @@ class CacheStudy(unittest.TestCase):
         entries.clear()
         hits[2] = 7040
         with self.assertRaisesRegex(RuntimeError, "cache isolation"):
-            study(worker, args, ids, digest([4]*64), suffixes, emit)
+            study(worker, args, ids, digest([4]*1024), suffixes, emit)
 
     def test_first_mismatch_in_attention_and_clean_probes(self):
         from pathlib import Path

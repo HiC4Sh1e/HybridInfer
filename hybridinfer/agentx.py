@@ -60,12 +60,14 @@ def extract(path, count=8, min_output=129):
     return dict(source=SOURCE, sha256=SHA256, rows=rows)
 
 
-def load(path, count, decode_tokens):
+def load(path, count, decode_tokens, *, extend_short=False):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if data["sha256"] != SHA256 or data["source"] != SOURCE:
         raise ValueError("unexpected source metadata")
     rows = data["rows"][:count]
-    if len(rows) != count or not all(_eligible(row, decode_tokens + 1) for row in rows):
+    from .benchmark_lengths import MIN_OUTPUT
+    minimum = 1 if extend_short and decode_tokens+1 == MIN_OUTPUT else decode_tokens+1
+    if len(rows) != count or not all(_eligible(row, minimum) for row in rows):
         raise ValueError("insufficient AgentX rows or output lengths for this benchmark")
     return rows
 

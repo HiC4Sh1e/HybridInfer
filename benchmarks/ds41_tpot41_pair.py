@@ -8,6 +8,7 @@ import torch
 import torch.distributed as dist
 
 from hybridinfer import create
+from hybridinfer.benchmark_lengths import MIN_OUTPUT
 from hybridinfer.backends.ascend950.ds41 import _capture
 from hybridinfer.backends.ascend950.ds41_runtime import _Graph
 from hybridinfer.backends.ascend950.tpot41_profiles import startup
@@ -92,12 +93,12 @@ def run(args, setup):
     try:
         add_local_graph(worker)
         barrier()
-        emit("loaded", capacity=setup["max_seq_len"], repeats=args.repeats, modes=MODES, ranks=8)
+        emit("loaded", output_tokens=MIN_OUTPUT, capacity=setup["max_seq_len"], repeats=args.repeats, modes=MODES, ranks=8)
         for n in args.lengths:
             ids, gold = comparison_input(args.model_dir, args.tpot41, n)
             worker.unpin()
             handles = worker.load_prefixes([(args.cache / str(n-128), ids[BASE:-128])])
-            request = dict(prefix_ids=handles, suffix_ids=ids[-128:], max_new_tokens=64)
+            request = dict(prefix_ids=handles, suffix_ids=ids[-128:], max_new_tokens=MIN_OUTPUT)
             emit("prefix", length=n, full_input=digest(ids), expected=gold)
             for rep in range(args.repeats+1):
                 for mode in (MODES[::-1] if rep and rep % 2 == 0 else MODES):
@@ -105,8 +106,8 @@ def run(args, setup):
                     result = native_request(worker, dict(request, plan=mode))
                     output = digest(result["token_ids"])
                     hits, = result["cache_hits"]
-                    ok = all_ok(hits == n-128 and output == gold and len(result["token_ids"]) == 64)
-                    emit("request", mode=mode, length=n, rep=rep, phase="measure" if rep else "warmup",
+                    ok = all_ok(hits == n-128 and output == gold and len(result["token_ids"]) == MIN_OUTPUT)
+                    emit("request", output_tokens=MIN_OUTPUT, mode=mode, length=n, rep=rep, phase="measure" if rep else "warmup",
                          ok=ok, hits=hits, hit_rate=hits/n, output_digest=output, **result["stats"])
                     if not ok:
                         raise RuntimeError("failed prefix or TP8 output check")
@@ -116,10 +117,10 @@ def run(args, setup):
                 tests = []
                 for mode in MODES:
                     barrier()
-                    trial = dict(request, plan=mode, suffix_ids=suffix, max_new_tokens=32)
+                    trial = dict(request, plan=mode, suffix_ids=suffix, max_new_tokens=MIN_OUTPUT)
                     tests.append(native_request(worker, trial))
                 a, b = tests
-                valid = all_ok(a["token_ids"] == b["token_ids"] and len(a["token_ids"]) == 32
+                valid = all_ok(a["token_ids"] == b["token_ids"] and len(a["token_ids"]) == MIN_OUTPUT
                                and a["cache_hits"] == b["cache_hits"] == [n-128])
                 trace = [r["stats"]["speculative_decoding"]["rounds"] for r in tests]
                 emit("probe", length=n, suffix=len(suffix), ok=valid, rounds_equal=all_ok(trace[0] == trace[1]),
@@ -135,10 +136,12 @@ def main():
     p.add_argument("--tpot41", type=Path, required=True)
     p.add_argument("--cache", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
-    p.add_argument("--lengths", type=int, nargs="+", choices=LENGTHS, default=LENGTHS)
+    p.add_argument("--lengths", type=int, nargs="+", choices=LENGTHS, default=LENGTHS[:-1])
     p.add_argument("--repeats", type=int, default=8)
     p.set_defaults(backend="ascend950", tpot41_profile="five_rows")
     args = p.parse_args()
+    if 524288 in args.lengths:
+        p.error("five_rows capacity 526336 cannot fit 512K + 1024 system + 1024 output + lookahead")
     if args.repeats < 3 or len(args.lengths) != len(set(args.lengths)):
         p.error("use at least three alternating pairs and distinct lengths")
     with ranks(args) as setup:

@@ -79,6 +79,8 @@ def audit(events, previous=None):
     data = summarize(events, baseline="contiguous")
     setups = [e for e in events if e["event"] == "pages_setup"]
     require([e["kind"] for e in setups] == list(KINDS), "layout order changed")
+    output_limit, = {e.get("output_limit",64) for e in setups}
+    require(output_limit == 64 or output_limit >= 1024, "unsupported output length")
     repeats, steps = setups[0]["repeats"], setups[0]["steps"]
     require(repeats >= 3 and steps >= 2 and all((e["steps"],e["repeats"]) == (steps,repeats)
                                  for e in setups), "inconsistent round counts")
@@ -101,7 +103,7 @@ def audit(events, previous=None):
         for r in t["rows"]:
             key = r["length"],r["sequence"]
             require(r["hits"] == r["length"]-128 and r["hits"]/r["length"] >= .95
-                    and len(r["chunks"]) == 1 and r["tokens"] == 64, "unexpected token counts")
+                    and len(r["chunks"]) == 1 and r["tokens"] == output_limit, "unexpected token counts")
             if phase == "reference":
                 require(key not in ref and r["reference_digest"] == r["output_digest"],
                         "invalid independent reference")
@@ -113,6 +115,8 @@ def audit(events, previous=None):
     require(len(ref)==48 and len(warm)==14 and len(groups)==54, "missing samples")
     historical = None
     if previous:
+        sizes = {r["tokens"] for t in previous if t.get("phase")=="reference" for r in t["rows"]}
+        require(sizes == {output_limit}, "timeline and page output lengths differ")
         gold = {(r["length"], r["sequence"]): (r["input_digest"], r["output_digest"])
                 for t in previous if t.get("phase")=="reference" for r in t["rows"]}
         require(set(gold)==set(ref), "different historical reference matrix")

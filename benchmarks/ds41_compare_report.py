@@ -7,6 +7,8 @@ from math import ceil, isclose
 from pathlib import Path
 from statistics import mean
 
+from hybridinfer.benchmark_lengths import measured_length
+
 
 def summarize(paths, repeats=3):
     if repeats < 1:
@@ -16,6 +18,7 @@ def summarize(paths, repeats=3):
                         "dspark_round_graph", "dspark_context_graph", "dspark_heads_graph",
                         "dspark_inline_graph", "dspark_inline_heads_graph"},
              "tp8": {"tp8"}, "ascend950": {"ascend950"}}
+    tokens = None
     for path in paths:
         installed = set()
         data = path.read_bytes()
@@ -37,11 +40,15 @@ def summarize(paths, repeats=3):
             if (not row["ok"] or row["hits"] != n-128 or outputs.setdefault(n, digest) != digest
                     or row["phase"] != ("warmup" if row["rep"] == 0 else "measure")):
                 raise ValueError(f"invalid run at {n}/{mode}")
+            size = measured_length([row])
+            if tokens is not None and size != tokens:
+                raise ValueError("mixed output lengths")
+            tokens = size
             packets = row["packets"]
-            if (not packets or packets[0][1] != 1 or sum(count for _, count in packets) != 64
+            if (not packets or packets[0][1] != 1 or sum(count for _, count in packets) != tokens
                     or any(count < 1 or count > 6 for _, count in packets)
                     or any(b[0] < a[0] for a, b in zip(packets, packets[1:]))
-                    or not isclose((packets[-1][0]-packets[0][0])/63, row["tpot_ms"], abs_tol=1e-6)):
+                    or not isclose((packets[-1][0]-packets[0][0])/(tokens-1), row["tpot_ms"], abs_tol=1e-6)):
                 raise ValueError(f"invalid delivery trace at {n}/{mode}")
             if mode.endswith("_graph"):
                 engines = ("target", "draft") if mode == "dspark_graph" else ("target",)
@@ -87,7 +94,7 @@ def summarize(paths, repeats=3):
         metrics[n, mode] = dict(
             length=n, mode=mode, n=repeats, hit_rate=(n-128)/n, ttft_ms=mean(r["ttft_ms"] for r in timed),
             itl_ms=sum(gaps)/rounds, tokens_per_round=len(itl)/rounds,
-            tpot_ms=tpot, decode_tps=1000/tpot, e2e_tps=64000/mean(r["elapsed_ms"] for r in timed),
+            tpot_ms=tpot, decode_tps=1000/tpot, e2e_tps=(tokens*1000)/mean(r["elapsed_ms"] for r in timed),
             itl_p50_ms=itl[ceil(len(itl)*.5)-1], itl_p95_ms=itl[ceil(len(itl)*.95)-1],
             itl_p99_ms=itl[ceil(len(itl)*.99)-1], packet_ms=mean(gaps),
             tokens_per_packet=len(itl)/len(gaps), acceptance=accepted/proposed if proposed else None,

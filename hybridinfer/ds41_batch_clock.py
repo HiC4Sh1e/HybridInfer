@@ -1,4 +1,5 @@
 """Device timing for the fused TP8 graph. Requires the separate trace build."""
+from .benchmark_lengths import MIN_OUTPUT, checked_batch
 import ctypes
 import os
 from pathlib import Path
@@ -115,10 +116,10 @@ def run(model_dir, bench):
         for case,sizes in (("6K",[6144]*8),("512K",[524288]*8),("mixed",mixed)):
             prompts = [ids[n][i] for i,n in enumerate(sizes)]
             handles = w.load_prefixes([(root/str(n-128),p[:-128]) for n,p in zip(sizes,prompts)])
-            req = dict(prefix_ids=handles,suffix_ids=[p[-128:] for p in prompts],max_new_tokens=64)
-            result = w.infer(req)
-            bench.record("clock_prompt",case=case,inputs=list(map(digest,prompts)),
-                         outputs=list(map(digest,result["token_ids"])),hits=result["cache_hits"])
+            req = dict(prefix_ids=handles,suffix_ids=[p[-128:] for p in prompts],max_new_tokens=MIN_OUTPUT)
+            result = w.infer(req,ignore_eos=True)
+            bench.record("clock_prompt", output_tokens=MIN_OUTPUT,case=case,inputs=list(map(digest,prompts)),
+                         outputs=list(map(digest,checked_batch(result, len(prompts)))),hits=result["cache_hits"])
             for b in SIZES:
                 w.replay(b,4)
                 ref,ms,_ = w.replay(b,ns)

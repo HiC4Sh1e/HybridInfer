@@ -1,4 +1,5 @@
 """Ablation study of TP8 multibatch communication and expert tiles."""
+from .benchmark_lengths import MIN_OUTPUT, checked_batch
 import os
 from pathlib import Path
 
@@ -67,10 +68,10 @@ def run(model_dir, bench):
         for case, sizes in cases:
             prompts = [ids[n][i] for i,n in enumerate(sizes)]
             handles = w.load_prefixes([(root/str(n-128),p[:-128]) for n,p in zip(sizes,prompts)])
-            req = dict(prefix_ids=handles,suffix_ids=[p[-128:] for p in prompts],max_new_tokens=64)
-            result = w.infer(req)
-            ref = list(map(digest,result["token_ids"]))
-            bench.record("screen_prompt", case=case, inputs=list(map(digest,prompts)),
+            req = dict(prefix_ids=handles,suffix_ids=[p[-128:] for p in prompts],max_new_tokens=MIN_OUTPUT)
+            result = w.infer(req,ignore_eos=True)
+            ref = list(map(digest,checked_batch(result, len(prompts))))
+            bench.record("screen_prompt", output_tokens=MIN_OUTPUT, case=case, inputs=list(map(digest,prompts)),
                          outputs=ref, hits=result["cache_hits"])
             for b in batches:
                 order = ["auto", *variants]
@@ -99,8 +100,8 @@ def run(model_dir, bench):
                                      digest=identity,tokens=tokens,bad_ranks=bad)
                     order.reverse()
             for name in variants:
-                result = w.infer(dict(req,plan=plans[case,8,name]))
-                outputs = list(map(digest,result["token_ids"]))
+                result = w.infer(dict(req,plan=plans[case,8,name]),ignore_eos=True)
+                outputs = list(map(digest,checked_batch(result, len(prompts))))
                 bench.record("screen_output", case=case, kernel=name, outputs=outputs,
                              bad_ranks=_agree(e,outputs != ref))
         if select:

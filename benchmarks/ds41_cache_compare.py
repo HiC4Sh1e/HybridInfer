@@ -137,7 +137,8 @@ def answer_report(control, case):
     for gold, trial in zip(control[1],case[6:],strict=True):
         spec = trial["speculative_decoding"]
         rounds = spec["num_spec_steps"] if "num_spec_steps" in spec else len(spec["rounds"])
-        if (sum(trial["packet_counts"]) != 32 or not 1 <= rounds <= 31
+        if (sum(trial["packet_counts"]) != len(trial["prefix_digests"])
+                or not 1 <= rounds < len(trial["prefix_digests"])
                 or any(x <= 0 for x in trial["packet_counts"])):
             raise ValueError("incorrect probe packet or round count")
         results.append(dict(suffix=trial["suffix"], digest=trial["output_digest"], rounds=rounds,

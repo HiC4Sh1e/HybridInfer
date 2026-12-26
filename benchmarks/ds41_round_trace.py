@@ -1,4 +1,5 @@
 """Out-of-band TP8 stage timing. Events include stream idle time and host dispatch gaps."""
+from hybridinfer.benchmark_lengths import MIN_OUTPUT
 from contextlib import ExitStack
 from functools import wraps
 from time import perf_counter_ns
@@ -16,7 +17,7 @@ def sample(worker, request, expected):
     target = worker.target
     joint = target.round_forward is not None
     # Allocate and initialize timing events outside the measurement.
-    events = [torch.npu.Event(enable_timing=True) for _ in range(2*63*3)]
+    events = [torch.npu.Event(enable_timing=True) for _ in range(2*(request["max_new_tokens"]-1)*3)]
     for event in events:
         event.record()
     torch.npu.synchronize()
@@ -69,7 +70,7 @@ def alternate_prompts(worker, request, model_dir, *, joint, context=False, heads
         from vllm_ds41 import alternate_suffixes
     for suffix in alternate_suffixes(model_dir, request["suffix_ids"]):
         size = len(suffix)
-        query = dict(request, suffix_ids=suffix, max_new_tokens=32)
+        query = dict(request, suffix_ids=suffix, max_new_tokens=MIN_OUTPUT)
         outputs = []
         for key in ("greedy", "control", "candidate"):
             enabled = key == "candidate"
@@ -79,8 +80,8 @@ def alternate_prompts(worker, request, model_dir, *, joint, context=False, heads
             result = worker.infer(dict(query, dspark=key != "greedy"))
             outputs.append((result["token_ids"], result["stats"]["speculative_decoding"]))
         gold, control, trial = [x[0] for x in outputs]
-        pair = control == trial and len(control) == len(trial) == 32
-        ref = gold == trial and len(gold) == 32
+        pair = control == trial and len(control) == len(trial) == MIN_OUTPUT
+        ref = gold == trial and len(gold) == MIN_OUTPUT
         rounds = outputs[1][1]["rounds"] == outputs[2][1]["rounds"]
         flags = torch.tensor([pair, ref, rounds], dtype=torch.int32, device="npu")
         dist.all_reduce(flags, op=dist.ReduceOp.MIN)

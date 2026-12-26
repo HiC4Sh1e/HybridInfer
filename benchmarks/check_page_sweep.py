@@ -20,8 +20,12 @@ def check(events, references):
     require(len(setups)==1 and events[-1]["event"]=="sweep_complete", "incomplete sweep")
     setup = setups[0]
     n, steps = setup["repeats"], setup["steps"]
+    tokens, = {r.get("tokens",64) for r in events if r["event"]=="sweep_request"}
+    require(tokens in (64,1024), "unexpected request token count")
     require(n>=3 and steps>=2 and [(k,p) for k,p,_ in setup["configs"]]==list(CONFIGS.items()),
             "unexpected page matrix")
+    sizes = {r["tokens"] for x in references if x.get("phase")=="reference" for r in x["rows"]}
+    require(sizes == {tokens}, "timeline and sweep output lengths differ")
     historic = {(r["length"],r["sequence"]): (r["input_digest"],r["output_digest"])
                 for x in references if x.get("phase")=="reference" for r in x["rows"]}
     require(len(historic)==48, "need independent reference digests")
@@ -102,9 +106,9 @@ def check(events, references):
                        physical_mib=kv["physical_bytes"]/2**20, aliases=kv.get("aliases",0),
                        install_ms=installs[key]["end"]-installs[key]["begin"])
             if b==1:
-                row.update(ttft_ms=mean(t["first"]-t["begin"] for t in live),
-                           request_tpot=mean((t["last"]-t["first"])/63 for t in live),
-                           request_tps=mean(64000/(t["end"]-t["begin"]) for t in live))
+                row.update(output_tokens=tokens, ttft_ms=mean(t["first"]-t["begin"] for t in live),
+                           request_tpot=mean((t["last"]-t["first"])/(tokens-1) for t in live),
+                           request_tps=mean(tokens*1000/(t["end"]-t["begin"]) for t in live))
             for j,path in enumerate(("base","tuned")):
                 selected = [r for r in rv if r["path"]==path]
                 require(len({r["plan"] for r in selected})==1 and
@@ -151,7 +155,7 @@ def mean_timeline(rows):
     for i,n in enumerate(LENGTHS):
         y = i*250+106
         series = [r for r in rows if r["length"]==n and r["batch"]==1]
-        longest = max(r["ttft_ms"]+63*r["request_tpot"] for r in series)
+        longest = max(r["ttft_ms"]+(r.get("output_tokens",64)-1)*r["request_tpot"] for r in series)
         factor = 650/longest
         svg.append(f'<text x="22" y="{y}" font-size="19" font-weight="bold">{n//1024}K</text>')
         for x,name in ((175,"提交"),(851,"TTFT"),(930,"末 token"),(1020,"TPOT")):
@@ -159,10 +163,10 @@ def mean_timeline(rows):
         for j,r in enumerate(series):
             top = y+16+40*j
             first, tpot = r["ttft_ms"], r["request_tpot"]
-            last = first+63*tpot
+            last = first+(r.get("output_tokens",64)-1)*tpot
             x = 175+factor*first
             svg.append(f'<rect x="175" y="{top}" width="{factor*first:.2f}" height="25" fill="#078779"/>')
-            svg.append(f'<rect x="{x:.2f}" y="{top}" width="{factor*63*tpot:.2f}" height="25" fill="#7665ac"/>')
+            svg.append(f'<rect x="{x:.2f}" y="{top}" width="{factor*(last-first):.2f}" height="25" fill="#7665ac"/>')
             for left,value in ((22,labels[r["kind"]]),(851,f"{first:.2f}"),
                                (930,f"{last:.2f}"),(1020,f"{tpot:.4f}")):
                 svg.append(f'<text x="{left}" y="{top+18}">{value}</text>')

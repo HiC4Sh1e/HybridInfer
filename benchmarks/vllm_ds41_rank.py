@@ -1,4 +1,5 @@
 """Experimental TP8 model-only smoke. Start one process per card using torchrun."""
+from hybridinfer.benchmark_lengths import MIN_OUTPUT
 import argparse
 from contextlib import contextmanager, ExitStack
 import json
@@ -84,7 +85,7 @@ def main():
         worker = create(dict(model="ds41", backend="vllm_ascend_model",
                              vllm_config=cfg, kv_bytes=args.kv_gib << 30))
         try:
-            result = worker.infer(dict(token_ids=ids, max_new_tokens=64, ignore_eos=True))
+            result = worker.infer(dict(token_ids=ids, max_new_tokens=MIN_OUTPUT, ignore_eos=True))
             actual = digest(result["token_ids"])
             if rank == 0:
                 print(json.dumps(dict(profile=profile, output_digest=actual, matches_tp8=actual == reference,

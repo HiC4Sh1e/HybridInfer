@@ -1,4 +1,5 @@
 """Paired full-model prefill trials and request timelines, including warmups."""
+from .benchmark_lengths import ds41_output
 import os
 from time import perf_counter
 
@@ -53,7 +54,7 @@ def run(e, bench, cache, graphs, root, lengths):
     def now():
         return round((perf_counter()-origin)*1000, 4)
 
-    limit = int(os.getenv("DS41_OUTPUT", "64"))
+    limit = ds41_output()
     worker = DeepSeekBatch(e, cache, graphs, SIZES, fusion="both")
     graph = PrefillGraphs(e)
     sync()
@@ -84,9 +85,11 @@ def run(e, bench, cache, graphs, root, lengths):
         nc = len(graph.graphs)
         sync()
         begin = now()
-        result = worker.infer(dict(token_ids=ids, max_new_tokens=limit, plan=plan), observer=observe)
+        result = worker.infer(dict(token_ids=ids, max_new_tokens=limit, plan=plan), observer=observe, ignore_eos=True)
         end = now()
         outputs = result["token_ids"]
+        if any(len(row) != limit for row in outputs):
+            raise RuntimeError("incomplete timeline request")
         rows = summarize(events, sizes, outputs, result["cache_hits"])
         errors = 0
         for row, key, actual, inp in zip(rows, keys, outputs, inputs, strict=True):

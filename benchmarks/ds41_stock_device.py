@@ -1,4 +1,5 @@
 """Capture an independent high-hit repeat on every vLLM worker after prefill."""
+from hybridinfer.benchmark_lengths import MIN_OUTPUT
 from pathlib import Path
 from unittest.mock import patch
 
@@ -38,7 +39,7 @@ class Window:
             self.sync()
         elif n != 6:
             raise RuntimeError(f"unexpected verification size {n}")
-        elif len(self.sizes) == 12:
+        elif len(self.sizes) == 1 + (MIN_OUTPUT+4)//6:
             self.stop()
         return output
 
@@ -107,17 +108,18 @@ def device_trace(worker, ids, gold, folder):
     try:
         if sorted(ranks) != list(range(8)):
             raise RuntimeError("expected eight independent workers")
-        result = worker.infer(dict(token_ids=ids, max_new_tokens=64, ignore_eos=True))
+        result = worker.infer(dict(token_ids=ids, max_new_tokens=MIN_OUTPUT, ignore_eos=True))
     finally:
         sizes = rpc("ds41_profile_close")
     spec = result["stats"]["speculative_decoding"]
     # V1 async scheduling may submit one extra T6 after the last useful
     # response. It is outside the capture and must not enter the ITL divisor.
-    if (len(sizes) != 8 or any(s not in ([128]+[6]*11, [128]+[6]*12) for s in sizes)
-            or spec["acceptance_histogram"] != [0]*5+[11]
-            or result["cache_hits"] != [len(ids)-128] or len(result["token_ids"]) != 64
+    steps = (MIN_OUTPUT+4)//6
+    if (len(sizes) != 8 or any(s not in ([128]+[6]*steps, [128]+[6]*(steps+1)) for s in sizes)
+            or spec["acceptance_histogram"] != [0]*5+[steps]
+            or result["cache_hits"] != [len(ids)-128] or len(result["token_ids"]) != MIN_OUTPUT
             or digest(result["token_ids"]) != gold):
         raise RuntimeError("stock capture differs from the healthy repeat")
-    return dict(mode="vllm", ranks=8, sampling_sizes=[s[:12] for s in sizes],
-                extra_worker_steps=[len(s)-12 for s in sizes], cached_tokens=len(ids)-128,
+    return dict(mode="vllm", ranks=8, sampling_sizes=[s[:steps+1] for s in sizes],
+                extra_worker_steps=[len(s)-steps-1 for s in sizes], cached_tokens=len(ids)-128,
                 output_digest=gold, speculative_decoding=spec)

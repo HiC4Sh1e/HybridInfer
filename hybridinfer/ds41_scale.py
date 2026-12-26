@@ -1,4 +1,5 @@
 """Paired stock vs selected multibatch graph. No change to B1 or serial prefill."""
+from .benchmark_lengths import MIN_OUTPUT
 import os
 from pathlib import Path
 from time import perf_counter
@@ -71,12 +72,12 @@ def run(model_dir, bench):
                 if singles_only:
                     plans[case,b,"stock"] = single_plan(sizes[0],("v11","v14"))
         w.unpin()
-        bench.record("scale_ready", reference=reference, kernel=w.batch_kernel, batch_long_index=variant, batch_index_min_tokens=threshold, reps=bench.REPS, steps=bench.STEPS,
+        bench.record("scale_ready", output_limit=MIN_OUTPUT, reference=reference, kernel=w.batch_kernel, batch_long_index=variant, batch_index_min_tokens=threshold, reps=bench.REPS, steps=bench.STEPS,
                      check_only=check_only, singles_only=singles_only,
                      kv=w.kv_stats(), end=now(), free_gib=torch.npu.mem_get_info()[0]/2**30)
         gold, outputs = {}, {}
 
-        def request(b, arm, rep, limit=64):
+        def request(b, arm, rep, limit=MIN_OUTPUT):
             sync()
             for slot,n in zip(pool.slots,sizes):
                 slot.trim(BASE+n)
@@ -104,14 +105,14 @@ def run(model_dir, bench):
             hashes = list(map(digest,out))
             prefix = [digest(row[:64]) for row in out]
             bad = _agree(e,hashes != outputs.setdefault((case,b,limit),hashes)
-                         or prefix != outputs[case,8,64][:b])
+                         or [digest(row[:MIN_OUTPUT]) for row in out] != outputs[case,8,MIN_OUTPUT][:b])
             marks,tpot = milestones(packets,first,stamps,limit)
             bench.record("scale_request", case=case, batch=b, arm=arm, rep=rep, plan=plan, limit=limit,
                          phase="measure" if rep else "warmup", begin=t0, end=end, first=first,
                          quartiles=marks, prefill=prefill, stamps=stamps, rounds=len(stamps),
                          kept=controls(np.stack(packets))[...,1].T.tolist(),
                          hits=res["cache_hits"], tpot=tpot, throughput=b*limit*1000/(end-t0),
-                         output=hashes, first64=prefix, eos=[row.count(e.eos_id) for row in out],
+                         output=hashes, first64=prefix, first1024=[digest(row[:MIN_OUTPUT]) for row in out], eos=[row.count(e.eos_id) for row in out],
                          bad_ranks=bad)
             if bad:
                 raise RuntimeError("output differs")

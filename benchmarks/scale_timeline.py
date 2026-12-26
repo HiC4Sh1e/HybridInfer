@@ -20,7 +20,7 @@ def requests(data, ref, previous):
         case,limit = x["case"],x["limit"]
         rows = []
         for j,digest in enumerate(x["output"]):
-            gold = ref[inputs[j]] if limit==64 else (
+            gold = ref[inputs[j]] if limit in (64,1024) else (
                 previous[x["batch"]][j] if case=="mixed" else outputs.setdefault((case,j),digest))
             p = {name:(ts,n) for name,k,n,ts in x["prefill"] if k==j}
             meta = delivery(x,j)
@@ -32,7 +32,7 @@ def requests(data, ref, previous):
                              input_digest=inputs[j],output_digest=digest,reference_digest=gold,
                              errors=int(digest!=gold)))
         yield dict(event="timeline",serial=serial,phase=x["phase"],rep=x["rep"],arm=x["arm"],
-                   plan=x["plan"],case=case+("-32K" if limit>64 else "-64"),
+                   plan=x["plan"],case=case+("-32K" if limit==32768 else f"-{limit}"),
                    begin=x["begin"],end=x["end"],rows=rows,bad_ranks=x["bad_ranks"])
     yield dict(event="timeline_complete",trials=serial)
 
@@ -50,5 +50,5 @@ if __name__=="__main__":
                     f.write(json.dumps(row)+"\n")
             return source
         source = materialize("scale-check" if args.short else "scale")
-        title = "统一工厂 · 短输出回归" if args.short else "HybridInfer TP8 解码 · 64 / 32K 输出"
+        title = "统一工厂 · 短输出回归" if args.short else "HybridInfer TP8 解码 · 短输出与 32K 输出"
         print(report(source,args.output,title=title,baseline="stock",extra=materialize("scale-b1")))

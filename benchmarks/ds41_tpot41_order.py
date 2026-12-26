@@ -8,6 +8,7 @@ import torch
 import torch.distributed as dist
 
 from hybridinfer import create
+from hybridinfer.benchmark_lengths import MIN_OUTPUT
 from hybridinfer.models.ds41 import BASE, digest
 from hybridinfer.backends.ascend950.ds41_runtime import controls
 if __package__:
@@ -37,7 +38,7 @@ def replay(worker, mode, limit):
     # Use a constant odd number of replays per trial. Do not let the number
     # of commits change which slot the next trial occupies. Ignore extra
     # replays beyond the requested output when comparing rounds.
-    for i in range(11 if limit == 64 else 31):
+    for i in range(limit - 1):
         graph.enqueue(i)
         packet = graph.read(i)
         if len(output) >= limit:
@@ -75,7 +76,7 @@ def audit(worker, suffix, handles, gold):
     for event in worker.prepare_chunks([suffix], prefix_ids=handles):
         if event.cache_hits != len(worker.resident[0].tokens):
             raise ValueError("diagnostic prefix mismatch")
-    trials = [replay(worker, mode, 64 if gold else 32) for mode in ORDER]
+    trials = [replay(worker, mode, MIN_OUTPUT) for mode in ORDER]
     correct = all_ok(all(r["output"] == gold for r in trials) if gold else
                      all(r["output"] == trials[0]["output"] for r in trials))
     diffs = [difference(trials[i], trials[j]) for _, i, j in CHECKS]
@@ -103,7 +104,7 @@ def run(args, setup):
     worker = create(dict(model="ds41", **setup))
     try:
         add_local_graph(worker)
-        emit("loaded", order=ORDER, ranks=8, capacity=setup["max_seq_len"])
+        emit("loaded", output_tokens=MIN_OUTPUT, order=ORDER, ranks=8, capacity=setup["max_seq_len"])
         for n in args.lengths:
             ids, expected = comparison_input(args.model_dir, args.tpot41, n)
             worker.unpin()
@@ -124,9 +125,11 @@ def main():
     p.add_argument("--tpot41", type=Path, required=True)
     p.add_argument("--cache", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
-    p.add_argument("--lengths", type=int, nargs="+", choices=LENGTHS, default=LENGTHS)
+    p.add_argument("--lengths", type=int, nargs="+", choices=LENGTHS, default=LENGTHS[:-1])
     p.set_defaults(backend="ascend950", tpot41_profile="five_rows")
     args = p.parse_args()
+    if 524288 in args.lengths:
+        p.error("five_rows capacity 526336 cannot fit 512K + 1024 system + 1024 output + lookahead")
     with ranks(args) as setup:
         run(args, setup)
 

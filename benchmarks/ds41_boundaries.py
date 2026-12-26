@@ -1,4 +1,5 @@
 """Probe B1 stock and direct models across controlled cache boundaries, outside timed requests."""
+from hybridinfer.benchmark_lengths import MIN_OUTPUT
 from pathlib import Path
 import json
 
@@ -29,9 +30,10 @@ def probe_boundaries(worker, ids, model_dir, output, *, direct, writer=True, com
                 if worker.reset_prefix_cache() is False:
                     raise RuntimeError("could not clear the stock prefix cache")
                 if cut:
+                    # Cache construction only. Decoding here could add a complete page beyond cut.
                     worker.infer(dict(token_ids=ids[:cut], max_new_tokens=1, ignore_eos=True))
                 request = dict(token_ids=prompt)
-            result = worker.infer(dict(request, max_new_tokens=32, ignore_eos=True))
+            result = worker.infer(dict(request, max_new_tokens=MIN_OUTPUT, ignore_eos=True))
             row = probe_result(ids, suffix, result)
             if writer:
                 with path.open("a", encoding="utf8") as f:
@@ -51,9 +53,9 @@ def compare_prefills(worker, ids, model_dir, output, *, writer=True):
                 key = worker.pin_pages(ids, 7040) if full else worker.pin(ids[:7040])
                 request = dict(prefix_ids=[key], dspark=True, ignore_eos=True)
                 for _ in range(6):
-                    worker.infer(dict(request, suffix_ids=ids[-128:], max_new_tokens=64))
+                    worker.infer(dict(request, suffix_ids=ids[-128:], max_new_tokens=MIN_OUTPUT, ignore_eos=True))
                 for suffix in alternate_suffixes(model_dir, ids[-128:]):
-                    result = worker.infer(dict(request, suffix_ids=suffix, max_new_tokens=32))
+                    result = worker.infer(dict(request, suffix_ids=suffix, max_new_tokens=MIN_OUTPUT, ignore_eos=True))
                     if writer:
                         row = dict(compiled=compiled, full=full, **probe_result(ids, suffix, result))
                         with path.open("a", encoding="utf8") as f:

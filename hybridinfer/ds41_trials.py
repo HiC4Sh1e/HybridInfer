@@ -1,4 +1,5 @@
 """Paired TP8 replays. Run only on a fully reserved node with pinned prompts."""
+from .benchmark_lengths import MIN_OUTPUT
 import os
 
 import numpy as np
@@ -73,12 +74,13 @@ def _smoke(worker, bench, sizes, modes):
     prompts = [e.encode_turn(x) for x in ("简述投机解码的计算过程。", "五加三等于多少？",
                "请用中文给出两个海洋动物。", "翻译成英文：太阳", "2, 4, 8, 16,",
                "请简述张量并行。", "地球的天然卫星叫什么？", "A short haiku about dawn")][:max(sizes)]
-    ref = [worker.infer(dict(token_ids=ids, max_new_tokens=24, plan="tp8"))["token_ids"]
+    ref = [worker.infer(dict(token_ids=ids, max_new_tokens=MIN_OUTPUT, plan="tp8"),ignore_eos=True)["token_ids"]
            for ids in prompts]
     for b in sizes:
         for mode in modes:
-            out = worker.infer(dict(token_ids=prompts[:b], max_new_tokens=24, plan=mode))
-            bad = _agree(e, sum(x != y for x, y in zip(ref[:b], out["token_ids"], strict=True)))
+            out = worker.infer(dict(token_ids=prompts[:b], max_new_tokens=MIN_OUTPUT, plan=mode),ignore_eos=True)
+            bad = _agree(e, sum(len(x) != MIN_OUTPUT or x != y
+                                for x, y in zip(ref[:b], out["token_ids"], strict=True)))
             bench.record("smoke", batch=b, mode=mode, errors=bad, rounds=out["rounds"])
 
 

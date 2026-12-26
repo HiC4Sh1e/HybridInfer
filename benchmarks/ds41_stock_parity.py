@@ -12,19 +12,21 @@ def load(path):
 
 def fingerprint(r):
     seq = r["prefix_digests"]
-    if (len(seq) != 32 or seq[-1] != r["output_digest"]
+    if ((len(seq) != 32 and len(seq) < 1024) or seq[-1] != r["output_digest"]
             or any(len(t) != 64 or len(bytes.fromhex(t)) != 32 for t in [*seq, r["input_digest"]])):
-        raise ValueError("invalid 32-token probe digest chain")
+        raise ValueError("invalid probe digest chain")
     return seq
 
 
 def compare_probe(stock, direct):
     if stock["input_digest"] != direct["input_digest"] or stock["suffix"] != direct["suffix"]:
         raise ValueError("different probe prompts")
+    if len(stock["prefix_digests"]) != len(direct["prefix_digests"]):
+        raise ValueError("mixed probe lengths")
     first = next((i for i, (a, b) in enumerate(zip(fingerprint(stock), fingerprint(direct), strict=True))
                   if a != b), None)
     return dict(reference="vLLM-Ascend-Stock", candidate="vLLM-Ascend-Direct",
-                exact=first is None, first_difference=first, tokens=32,
+                exact=first is None, first_difference=first, tokens=len(stock["prefix_digests"]),
                 stock_cached=stock.get("cached_tokens"), direct_cached=direct.get("cached_tokens"),
                 stock_digest=stock["output_digest"], direct_digest=direct["output_digest"])
 

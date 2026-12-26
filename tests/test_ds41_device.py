@@ -72,11 +72,11 @@ class DeviceTimeline(TestCase):
 
         worker, capture = NS(sample=Mock()), Mock()
         window = Window(worker, capture, Mock())
-        for count in [128]+[6]*11:
+        for count in [128]+[6]*171:
             worker.sample(None, NS(num_tokens=count), None)
         capture.stop.assert_called_once()
         worker.sample(None, NS(num_tokens=6), None)
-        self.assertEqual(window.finish(), [128]+[6]*12)
+        self.assertEqual(window.finish(), [128]+[6]*172)
         capture.stop.assert_called_once()
 
     def test_no_alignment_barrier(self):

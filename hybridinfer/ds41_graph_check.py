@@ -1,4 +1,5 @@
 """Separate eager direct-write savings from graph replay. B1 at every stage."""
+from .benchmark_lengths import MIN_OUTPUT
 from time import perf_counter
 
 import torch
@@ -83,7 +84,7 @@ def run(e, bench, cache, graphs, root, lengths):
     worker = DeepSeekBatch(e, cache, graphs, (1,))
     direct, graph = _Direct(e), PrefillGraphs(e)
     sync()
-    bench.record("timeline_setup", end=now(), output_limit=64, repeats=bench.REPS)
+    bench.record("timeline_setup", end=now(), output_limit=MIN_OUTPUT, repeats=bench.REPS)
     serial = 0
     for n in lengths:
         start = now()
@@ -121,8 +122,8 @@ def run(e, bench, cache, graphs, root, lengths):
             nc = len(graph.graphs)
             sync()
             begin = now()
-            result = worker.infer(dict(token_ids=[ids], max_new_tokens=64, plan="tp8"),
-                                  observer=observer)
+            result = worker.infer(dict(token_ids=[ids], max_new_tokens=MIN_OUTPUT, plan="tp8"),
+                                  observer=observer, ignore_eos=True)
             end = now()
             outputs = result["token_ids"]
             rows = summarize(events, [n], outputs, result["cache_hits"])
@@ -136,6 +137,8 @@ def run(e, bench, cache, graphs, root, lengths):
                 elif variant.startswith("graph"):
                     same = compare(same_width, state)
             actual = outputs[0]
+            if len(actual) != MIN_OUTPUT:
+                raise RuntimeError("incomplete graph check")
             errors = abs(len(actual)-len(expected)) + sum(x != y for x, y in zip(actual, expected))
             rows[0].update(input_digest=fingerprint, sequence=seq, reference_digest=digest(expected),
                            errors=errors)

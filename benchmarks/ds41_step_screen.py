@@ -16,6 +16,9 @@ def read(path):
     return list(map(json.loads, (gzip.decompress(raw) if path.suffix == ".gz" else raw).splitlines()))
 
 
+from hybridinfer.benchmark_lengths import measured_length, rejection_schedule
+
+
 def validated_pairs(rows, lengths, repeats, reference):
     """Use the actual log order, never manufacture an A/B order from two runs."""
     if len(set(lengths)) != len(lengths) or not lengths or repeats < 3:
@@ -54,6 +57,7 @@ def validated_pairs(rows, lengths, repeats, reference):
         return item
 
     take("loaded")
+    tokens = measured_length(r for r in rows if r["event"] == "request")
     for n in lengths:
         prompt, expected = reference[n]
         if take("prefix", n)["full_input"] != prompt:
@@ -75,12 +79,12 @@ def validated_pairs(rows, lengths, repeats, reference):
                 for (t, _), (u, k), (pos, accepted, committed) in zip(
                         packets[:-1], packets[1:], rounds, strict=True):
                     if (pos != cursor or not 0 <= accepted <= 5 or k != committed
-                            or k != min(64-delivered, 1+accepted)):
+                            or k != min(tokens-delivered, 1+accepted)):
                         raise ValueError("incorrect committed frontier")
                     delivered += k
                     cursor += k
                     gaps.extend([u-t]+[0.]*(k-1))
-                if delivered != 64 or not isclose(sorted(gaps)[59], r["itl_p95_ms"], abs_tol=1e-6):
+                if delivered != tokens or not isclose(sorted(gaps)[(95*(tokens-1)+99)//100-1], r["itl_p95_ms"], abs_tol=1e-6):
                     raise ValueError("incomplete delivery or incorrect token gap percentile")
                 graph = r["graph"]
                 if previous is not None:
@@ -96,8 +100,8 @@ def validated_pairs(rows, lengths, repeats, reference):
                 report = pairs[rep-1][arm]
                 if report.setdefault("order", order) != order:
                     raise ValueError("order changed between lengths")
-                report["results"].append(dict(case="repeat", length=n, batch_size=1, tokens=64, accuracy=1,
-                    passed=True, output_digest=expected, input_digest=prompt, checked_tokens=64,
+                report["results"].append(dict(case="repeat", length=n, batch_size=1, tokens=tokens, accuracy=1,
+                    passed=True, output_digest=expected, input_digest=prompt, checked_tokens=tokens,
                     timing_scope="host_first_to_last_delivery", prefix_hit_rate=r["hit_rate"],
                     tpot_ms=r["tpot_ms"], p95_ms=r["itl_p95_ms"]))
         if index < len(rows) and rows[index]["event"] == "device_trace":
@@ -106,7 +110,7 @@ def validated_pairs(rows, lengths, repeats, reference):
                 raise ValueError("unexpected profiler output")
         check = take("controlled_rejections", n)
         frontier, wanted = n+1024, []
-        for a in list(range(6))*3:
+        for a in rejection_schedule(tokens):
             wanted.append([frontier, a, a+1])
             frontier += a+1
         if check["rounds"] != wanted or check["output_digest"] != expected:
@@ -115,7 +119,7 @@ def validated_pairs(rows, lengths, repeats, reference):
             for size in (119, 93):
                 alt = take("prompt_probe", n)
                 if (n != 6144 or alt["suffix"] != size or alt.get("mode", modes[-1]) != modes[-1]
-                        or len(alt["prefix_digests"]) != 32
+                        or len(alt["prefix_digests"]) != (32 if tokens == 64 else tokens)
                         or alt["prefix_digests"][-1] != alt["output_digest"]):
                     raise ValueError("invalid prefix digest probe")
         if index < len(rows) and rows[index]["event"] == "local_fp4":
@@ -132,7 +136,8 @@ def validated_pairs(rows, lengths, repeats, reference):
 
 
 
-def diagnostics(path, summary, reference):
+def diagnostics(path, summary, reference, tokens=64):
+    probe_tokens = 32 if tokens == 64 else tokens
     from math import isfinite
     from statistics import mean
 
@@ -153,7 +158,7 @@ def diagnostics(path, summary, reference):
         marks = r["stages"]
         if ([(m["step"], m["stage"]) for m in marks] !=
                 [(i, name) for i in range(len(r["rounds"])) for name in names]
-                or sum(k for _, _, k in r["rounds"]) != 63):
+                or sum(k for _, _, k in r["rounds"]) != tokens-1):
             raise ValueError("inconsistent stage timeline")
         stats = {}
         for key in ("host_ms", "stream_ms"):
@@ -177,16 +182,16 @@ def diagnostics(path, summary, reference):
                 if not p["greedy_equal"] or any(not d["fresh"][mode + "_other"]["stable_token"]
                                                for mode in ("ordinary", "specialized", "row_moe")):
                     raise ValueError("changing future tokens changed the earlier output")
-            elif not 0 <= d["first_index"] < 32 or p["greedy_equal"]:
+            elif not 0 <= d["first_index"] < probe_tokens or p["greedy_equal"]:
                 raise ValueError("probe disagrees with recorded split")
         row_ref = p.get("row_reference")
         if row_ref and (row_ref["greedy_equal"] != (row_ref["digest"] == greedy)
                         or row_ref["greedy_equal"] != (row_ref["first_difference"] is None)
-                        or sum(k for _, _, k in row_ref["speculation"]["rounds"]) != 31):
+                        or sum(k for _, _, k in row_ref["speculation"]["rounds"]) != probe_tokens-1):
             raise ValueError("inconsistent row-wise reference")
         spec = p["candidate"]
         rounds = spec["rounds"]
-        if (sum(k for _, _, k in rounds) != 31 or spec["draft_tokens"] != len(rounds)*5
+        if (sum(k for _, _, k in rounds) != probe_tokens-1 or spec["draft_tokens"] != len(rounds)*5
                 or spec["accepted_tokens"] != sum(a for _, a, _ in rounds)
                 or not isclose(spec["draft_acceptance_rate"], spec["accepted_tokens"]/spec["draft_tokens"])):
             raise ValueError("incorrect probe token count or acceptance")
@@ -213,7 +218,8 @@ def screen(path, lengths, repeats, baseline, *, include_diagnostics=False, stock
                  min_prefix_hit=.95, max_p95_growth=.05)
     result = dict(gates=gates, summary=summary, evaluation=evaluate_replays(pairs, gates))
     if include_diagnostics:
-        result["diagnostics"] = diagnostics(path, summary, reference)
+        result["diagnostics"] = diagnostics(path, summary, reference,
+            measured_length(r for r in read(path) if r["event"] == "request"))
     result["repeat_screen_passed"] = result["evaluation"]["screen_passed"]
     result["greedy_parity"] = result.get("diagnostics", {}).get("all_greedy_equal")
     # A timing-only replay can diagnose a change but cannot certify a new
@@ -247,7 +253,7 @@ if __name__ == "__main__":
     cli.add_argument("--baseline", type=Path, default=Path(__file__).with_name("ds41-direct.jsonl.gz"))
     cli.add_argument("--lengths", type=int, nargs="+", default=[6144, 16384, 65536, 131072, 262144, 524288])
     cli.add_argument("--repeats", type=int, default=5)
-    cli.add_argument("--stock", type=Path, help="require both stock vLLM 32-token answers in addition to performance")
+    cli.add_argument("--stock", type=Path, help="require both stock vLLM answers in addition to performance")
     cli.add_argument("--diagnostics", action="store_true", help="validate the stage and probe sidecars")
     cli.add_argument("--check-boundaries", action="store_true", help="also require all ten KV boundary probes")
     args = cli.parse_args()

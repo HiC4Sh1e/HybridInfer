@@ -1,4 +1,5 @@
 """One clean cold request, two probes and resident same-layout ablations on HybridInfer Direct."""
+from hybridinfer.benchmark_lengths import MIN_OUTPUT
 import argparse
 from contextlib import contextmanager
 import json
@@ -64,9 +65,9 @@ class Variant:
 def repeat(result, ids, gold, cold):
     actual = digest(result["token_ids"])
     hit, = result["cache_hits"]
-    if len(result["token_ids"]) != 64 or actual != gold or hit != (0 if cold else len(ids)-128):
+    if len(result["token_ids"]) != MIN_OUTPUT or actual != gold or hit != (0 if cold else len(ids)-128):
         raise RuntimeError("repeat answer or cache hit mismatch")
-    return dict(output_digest=actual, hits=max(0,hit-1024), hit_rate=max(0,hit-1024)/(len(ids)-1024),
+    return dict(output_tokens=MIN_OUTPUT, output_digest=actual, hits=max(0,hit-1024), hit_rate=max(0,hit-1024)/(len(ids)-1024),
                 ok=True, **result["stats"])
 
 
@@ -97,17 +98,17 @@ def run(args, cfg):
             worker.unpin()
             emit("prefix", length=n, full_input=digest(ids), reference=gold)
             with variants[args.primary].bind(target):
-                cold, key = worker.prime(dict(token_ids=ids, max_new_tokens=64, ignore_eos=True, dspark=True),
+                cold, key = worker.prime(dict(token_ids=ids, max_new_tokens=MIN_OUTPUT, ignore_eos=True, dspark=True),
                                          len(ids)-128)
                 emit("request", mode="clean", length=n, rep=0, phase="warmup", **repeat(cold, ids, gold, True))
-                request = dict(prefix_ids=[key], suffix_ids=ids[-128:], max_new_tokens=64, dspark=True, ignore_eos=True)
+                request = dict(prefix_ids=[key], suffix_ids=ids[-128:], max_new_tokens=MIN_OUTPUT, dspark=True, ignore_eos=True)
                 for i in range(1,6):
                     result = worker.infer(request)
                     emit("request", mode="clean", length=n, rep=i, phase="measure",
                          **repeat(result, ids, gold, False))
                 if n == 6144:
                     for suffix in alternate_suffixes(args.model_dir, ids[-128:]):
-                        result = worker.infer(dict(request, suffix_ids=suffix, max_new_tokens=32))
+                        result = worker.infer(dict(request, suffix_ids=suffix, max_new_tokens=MIN_OUTPUT))
                         emit("prompt_probe", mode="clean", **probe_result(ids, suffix, result))
 
             if n == 6144 and args.layout_study:
@@ -126,7 +127,7 @@ def run(args, cfg):
                 study(worker, trial, ids, gold, list(alternate_suffixes(args.model_dir, ids[-128:])))
                 worker.unpin()
                 with variants[args.primary].bind(target):
-                    cold, key = worker.prime(dict(token_ids=ids, max_new_tokens=64, ignore_eos=True, dspark=True),
+                    cold, key = worker.prime(dict(token_ids=ids, max_new_tokens=MIN_OUTPUT, ignore_eos=True, dspark=True),
                                              len(ids)-128)
                     emit("restored", length=n, phase="warmup", **repeat(cold, ids, gold, True))
                     request["prefix_ids"] = [key]
@@ -150,7 +151,7 @@ def run(args, cfg):
                 with variants[mode].bind(target):
                     if n == 6144:
                         for suffix in alternate_suffixes(args.model_dir, ids[-128:]):
-                            result = worker.infer(dict(request, suffix_ids=suffix, max_new_tokens=32))
+                            result = worker.infer(dict(request, suffix_ids=suffix, max_new_tokens=MIN_OUTPUT))
                             emit("resident_probe", mode=mode, **probe_result(ids, suffix, result))
                     if n in args.profile_lengths and mode == args.profile_arm:
                         trace = device_trace(worker, request, direct=True, expected=gold,
@@ -169,7 +170,7 @@ if __name__ == "__main__":
     p.add_argument("--tpot41", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--lengths", type=int, nargs="+", choices=LENGTHS, default=LENGTHS[:5])
-    p.add_argument("--capacity", type=int, default=264192)
+    p.add_argument("--capacity", type=int, default=262144+1024+MIN_OUTPUT+16)
     p.add_argument("--chunk", type=int, default=2048)
     p.add_argument("--kv-gib", type=int, default=4)
     p.add_argument("--trust-remote-code", action="store_true")
@@ -185,7 +186,7 @@ if __name__ == "__main__":
                               or not all(p.is_file() for p in args.layout_study)):
         p.error("expected two layout files, chunk 2048 and an unused study path")
     if (args.output.exists() or args.lengths[0] != 6144 or len(set(args.lengths)) != len(args.lengths)
-            or args.capacity < max(args.lengths)+2048 or args.kv_gib < 1 or args.primary not in args.arms
+            or args.capacity < max(args.lengths)+1024+MIN_OUTPUT+16 or args.kv_gib < 1 or args.primary not in args.arms
             or len(set(args.arms)) != len(args.arms) or args.repeats < 3
             or not set(args.profile_lengths).issubset(args.lengths)
             or (args.profile_lengths and args.profile_arm not in args.arms)):

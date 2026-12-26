@@ -7,6 +7,7 @@ from pathlib import Path
 import torch
 import torch.distributed as dist
 
+from .benchmark_lengths import MIN_OUTPUT, ds41_capacity, ds41_output
 from .ds41 import (BASE, PREFILL_CHUNK, PrefixKV, _ring_state, capture_single, check_prefill_chunk,
                    model_identity, open_engine, prefill, sync)
 
@@ -51,7 +52,15 @@ def launch():
             capability = probe(torch.device("npu", rank))
             megamla.record("vmm", **capability)
         start = time.perf_counter()
-        engine = open_engine(root, 1 << 20) if os.getenv("DS41_STAGE") == "pool" else open_engine(root)
+        stage = os.getenv("DS41_STAGE")
+        if stage == "pool":
+            engine = open_engine(root, 1 << 20)
+        elif stage in ("timeline", "pages", "page_sweep", "graphcheck"):
+            limit = ds41_output() if stage in ("timeline", "pages") else MIN_OUTPUT
+            capacity = ds41_capacity(max(megamla.LENGTHS), limit, 1 if stage == "graphcheck" else 8)
+            engine = open_engine(root, capacity)
+        else:
+            engine = open_engine(root)
         if capability:
             engine._vmm_capability = capability
         try:

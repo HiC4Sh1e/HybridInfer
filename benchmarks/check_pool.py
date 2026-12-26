@@ -21,6 +21,10 @@ def read(path):
 
 def audit(events, reference):
     """Screen only alternating within-layout plans. Layouts are sequential."""
+    short = next(r for r in events if r["event"]=="pool_setup").get("output_limit",64)
+    require(short in (64,1024), "unsupported pool reference length")
+    sizes = {r["tokens"] for x in reference if x.get("phase")=="reference" for r in x["rows"]}
+    require(sizes == {short}, "timeline and pool output lengths differ")
     known = {r["input_digest"]:r["output_digest"] for e in reference
              if e.get("phase")=="reference" and e["plan"]=="tp8" for r in e["rows"]}
     require(len(known)==48, "incomplete independent TP8 reference")
@@ -69,11 +73,11 @@ def audit(events, reference):
             require(packets.setdefault((key[1],b),value)==value, "changed packet stream")
             runs[key+(b,)].append(e)
             continue
-        require(e["first64"]==[known[h] for h in hashes] and
+        require(e[f"first{short}"]==[known[h] for h in hashes] and
                 e["hits"]==[x-128 for x in ns] and min((x-128)/x for x in ns)>=.95,
-                "independent 64-token or prefix mismatch")
+                "independent fixed-length or prefix mismatch")
         if e["phase"]=="warmup":
-            require(e["tokens"]==64 and e["output"]==e["first64"],"warmup length")
+            require(e["tokens"]==short and e["output"]==e[f"first{short}"],"warmup length")
             if b==8:
                 ready.add(key)
             continue

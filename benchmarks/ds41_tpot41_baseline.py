@@ -7,6 +7,7 @@ import torch
 import torch.distributed as dist
 
 from hybridinfer import create
+from hybridinfer.benchmark_lengths import MIN_OUTPUT, prefix_hashes
 from hybridinfer.models.ds41 import BASE, digest
 if __package__:
     from .ds41_tpot41_pair import all_ok, alternate_suffixes, barrier, comparison_input, ranks
@@ -26,7 +27,7 @@ def run(args, setup):
     worker = create(dict(model="ds41", **setup))
     try:
         e = worker.engine
-        emit("loaded", profile=args.tpot41_profile, target_40l=e._fuse_target_40l, mx4=e.target_moe.use_mx4_direct)
+        emit("loaded", output_tokens=MIN_OUTPUT, profile=args.tpot41_profile, target_40l=e._fuse_target_40l, mx4=e.target_moe.use_mx4_direct)
         n = 6144
         ids, expected = comparison_input(args.model_dir, args.tpot41, n)
         prefix = ids[BASE:-128]
@@ -41,11 +42,17 @@ def run(args, setup):
                 handles = worker.load_prefixes([(args.cache / str(n-128), prefix)])
             for suffix in suffixes:
                 k = len(suffix)
-                limit = 64 if k == 128 else 32
+                limit = MIN_OUTPUT
                 if mode == "native":
                     tokens = []
-                    for words, done, _ in e.generate_stream(prefix+suffix, max_new_tokens=limit):
-                        tokens.extend(int(t) for t in words)
+                    # Preserve the stock stream and restore EOS handling before the next case.
+                    eos = e.eos_id
+                    try:
+                        e.eos_id = -1
+                        for words, done, _ in e.generate_stream(prefix+suffix, max_new_tokens=limit):
+                            tokens.extend(int(t) for t in words)
+                    finally:
+                        e.eos_id = eos
                     direct[k] = tokens
                     hits = 0
                 else:
@@ -60,12 +67,14 @@ def run(args, setup):
                     result = worker.infer(req, ignore_eos=True)
                     tokens = result["token_ids"]
                     hits, = result["cache_hits"]
+                if not all_ok(len(tokens) == limit):
+                    raise RuntimeError("incomplete fixed-length baseline")
                 current = digest(tokens)
                 same = all_ok(tokens == direct[k])
                 ok = all_ok(current == expected) if k == 128 else None
                 emit("check", length=n, mode=mode, suffix=k, hits=hits, tokens=len(tokens),
                      input_digest=digest(ids[:-128]+suffix), output_digest=current, repeat_ok=ok,
-                     same_as_native=same, prefix_digests=[digest(tokens[:j+1]) for j in range(len(tokens))])
+                     same_as_native=same, prefix_digests=prefix_hashes(tokens))
         emit("completed")
     finally:
         worker.close()

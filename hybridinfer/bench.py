@@ -13,6 +13,7 @@ from uuid import uuid4
 import torch
 
 from . import Engine, EngineConfig, agentx
+from .benchmark_lengths import MIN_OUTPUT, output_length
 
 LENGTHS = (6144, 16384, 65536, 131072, 262144, 524288)
 HEAD = b"Continue the repeated sequence exactly. Print 2000 more repetitions, without explanation: "
@@ -42,7 +43,8 @@ def parse_args(argv=None):
     p.add_argument("--graph", action="store_true", help="capture the Ascend decode operation")
     p.add_argument("--packed", action="store_true", help="retain batched KV between decode calls")
     p.add_argument("--prefill-chunk", type=int, default=1024)
-    p.add_argument("--decode-tokens", type=int, default=32, help="per request excluding TTFT token")
+    p.add_argument("--decode-tokens", type=int, default=MIN_OUTPUT-1,
+                   help="tokens after the first, promoted to at least 1023")
     p.add_argument("--decode-block", type=int, default=1, help="tokens per host result transfer")
     p.add_argument("--reps", type=int, default=3)
     p.add_argument("--warmup", type=int, default=1)
@@ -70,8 +72,9 @@ def parse_args(argv=None):
         p.error("--graph is only available on an Ascend NPU")
     if max(a.batches) > 8 or a.reps < 1 or a.warmup < 0 or a.prefill_chunk < 1:
         p.error("batch must be 1..8, reps and chunk positive, warmup non-negative")
-    if min(a.decode_tokens, a.decode_block) < 1 or a.decode_tokens % a.decode_block:
-        p.error("--decode-tokens must be a positive multiple of --decode-block")
+    if min(a.decode_tokens, a.decode_block) < 1:
+        p.error("decode tokens and block size must be positive")
+    a.decode_tokens = output_length(a.decode_tokens + 1) - 1
     if a.case != "agentx":
         a.lengths = a.lengths or LENGTHS
     if max(a.lengths or [256000]) + a.decode_tokens > 1 << 20:
@@ -82,7 +85,9 @@ def parse_args(argv=None):
 def _inputs(a, length):
     batch = max(a.batches)
     if a.case == "agentx":
-        rows = agentx.load(a.agentx, batch, a.decode_tokens)
+        # AgentX supplies prompt and cache shapes. Keep observed output lengths
+        # in the report, even when a short trace is extended for benchmarking.
+        rows = agentx.load(a.agentx, batch, a.decode_tokens, extend_short=True)
         # Synthetic byte IDs, never hash IDs or text from the source traces.
         prompts = []
         for i, row in enumerate(rows):
@@ -128,7 +133,10 @@ def _reference(engine, prompts, hits, steps):
         for prompt, hit in zip(prompts, hits):
             if engine.prefill([prompt]) != [hit]:
                 raise RuntimeError("unexpected prefix match during singleton reference")
-            outputs.append(engine.decode(steps + 1)[0])
+            row = engine.decode(steps + 1)[0]
+            if len(row) != steps + 1:
+                raise RuntimeError("incomplete singleton reference")
+            outputs.append(row)
     finally:
         engine.reset()
         engine.decode_fn = decode_fn
@@ -145,24 +153,30 @@ def _trial(engine, prompts, a):
     end = perf_counter_ns()
     ttft = (end - start) / 1e6
     blocks, samples = [], []
-    for _ in range(a.decode_tokens // a.decode_block):
+    for offset in range(0, a.decode_tokens, a.decode_block):
+        width = min(a.decode_block, a.decode_tokens - offset)
         start = perf_counter_ns()
-        block = engine.decode(a.decode_block)
+        block = engine.decode(width)
         engine.synchronize()
         end = perf_counter_ns()
-        samples.append((end - start) / 1e6 / a.decode_block)
+        samples.append(((end - start) / 1e6, width))
         blocks.append(block)
     rows = [[tok] + [t for block in blocks for t in block[i]] for i, tok in enumerate(anchor)]
+    if len(rows) != len(prompts) or any(len(r) != a.decode_tokens + 1 for r in rows):
+        raise RuntimeError("decoder returned an unexpected token count")
     return rows, hits, ttft, samples
 
 
-def _latency(samples, tokens, block):
-    ordered = sorted(samples)
-    return dict(tpot_ms=mean(samples),
+def _latency(samples, tokens):
+    # The final host transfer can be partial. Weight its per-token latency
+    # by its actual width so it does not count as a complete block.
+    ordered = sorted(ms / width for ms, width in samples for _ in range(width))
+    elapsed = sum(ms for ms, _ in samples)
+    return dict(tpot_ms=elapsed/len(ordered),
                 p50_ms=ordered[math.ceil(0.50 * len(ordered)) - 1],
                 p95_ms=ordered[math.ceil(0.95 * len(ordered)) - 1],
                 p99_ms=ordered[math.ceil(0.99 * len(ordered)) - 1],
-                throughput_tps=tokens * 1000 / (sum(samples) * block), tokens=tokens,
+                throughput_tps=tokens * 1000 / elapsed, tokens=tokens,
                 sample_count=len(samples))
 
 
@@ -174,15 +188,15 @@ def _measure(engine, prompts, hits, expected, output_lengths, a):
         input_id.update(len(prompt).to_bytes(4, "little"))
         input_id.update(bytes(list(prompt)))
     for _ in range(a.warmup):
-        _trial(engine, prompts, a)
+        _, actual, _, _ = _trial(engine, prompts, a)
+        if actual != hits:
+            raise RuntimeError("unexpected warmup prefix match")
     matches = 0
     intervals, ttfts = [], []
     for _ in range(a.reps):
         rows, actual, ttft, measured = _trial(engine, prompts, a)
         if actual != hits:
             raise RuntimeError(f"unexpected prefix hits {actual}, expected {hits}")
-        if len(rows) != len(prompts) or any(len(r) != a.decode_tokens + 1 for r in rows):
-            raise RuntimeError("decoder returned an unexpected token count")
         intervals.extend(measured)
         ttfts.append(ttft)
         for row, ref in zip(rows, expected):
@@ -195,9 +209,9 @@ def _measure(engine, prompts, hits, expected, output_lengths, a):
                   input_lengths=lengths, prefix_hits=actual,
                   prefix_hit_rate=sum(actual) / sum(lengths), ttft_ms=mean(ttfts),
                   timing_scope=f"decode_with_host_transfer_block_{a.decode_block}",
-                  input_digest=input_id.hexdigest(), output_digest=digest.hexdigest(),
+                  input_digest=input_id.hexdigest(), output_digest=digest.hexdigest(), output_tokens=a.decode_tokens+1,
                   accuracy=matches / total, passed=matches == total, checked_tokens=total,
-                  **_latency(intervals, n * a.decode_tokens, a.decode_block))
+                  **_latency(intervals, n * a.decode_tokens))
     if output_lengths:
         result["trace_output_lengths"] = output_lengths
     return result, intervals
@@ -237,12 +251,12 @@ def run(a):
                     graph_captures=getattr(engine.decode_fn, "captures", 0),
                     graph_replays=getattr(engine.decode_fn, "replays", 0),
                     graph_eager_calls=getattr(engine.decode_fn, "eager_calls", 0),
-                    decode_tokens=a.decode_tokens, decode_block=a.decode_block,
+                    output_tokens=a.decode_tokens+1, decode_tokens=a.decode_tokens, decode_block=a.decode_block,
                     warmup=a.warmup, reps=a.reps, prime_ms=sum(prime_ms),
                     prefix_hit_rate=hit / n, accuracy=correct / checked,
                     passed=correct == checked, output_digest=digest,
                     results=results, engine_stats=engine.stats(),
-                    **_latency(samples, total, a.decode_block))
+                    **_latency(samples, total))
     finally:
         engine.close()
 

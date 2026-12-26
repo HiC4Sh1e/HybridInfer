@@ -279,8 +279,9 @@ python benchmarks/check_page_sweep.py benchmarks/ds41-pages-sweep.jsonl.gz bench
 按照 [模型与快照准备](DS41.md) 和 [固定版本算子](DS41-OPTIMIZED.md) 设置 TPOT41_ROOT、DS41_MODEL、DS41_CACHE。每个快照目录为目标输入长度减 128。完成八卡分配后在 HybridInfer 根目录运行，使用空结果目录。
 
 ```bash
+# 本文历史数据为每请求 64 个输出。当前命令按 1K 生成，请配套重新生成参考。
 export LENGTHS=6144,16384,65536,131072,262144,524288
-export STEPS=8 REPS=3 DS41_STAGE=pages DS41_PROBE=0 DS41_PREFILL_CHUNK=128 DS41_OUTPUT=64
+export STEPS=8 REPS=3 DS41_STAGE=pages DS41_PROBE=0 DS41_PREFILL_CHUNK=128 DS41_OUTPUT=1024
 RESULTS="$PWD/results/pages" python -m hybridinfer.ds41_bench
 ```
 

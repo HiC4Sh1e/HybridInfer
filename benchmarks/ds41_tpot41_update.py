@@ -4,6 +4,9 @@ import argparse
 import json
 from statistics import stdev
 
+from hybridinfer.benchmark_lengths import measured_length, repeat_reference
+from hybridinfer.models.ds41 import digest
+
 if __package__:
     from .ds41_four_way import LENGTHS, count_spec, metrics, read
 else:
@@ -44,10 +47,12 @@ def check_header(rows, backend, profile):
 
 def probes(rows):
     found = {}
+    size = measured_length(select(rows, "request"))
+    probe_size = 32 if size == 64 else size
     for r in select(rows, "prompt_probe"):
         k = r["suffix"]
         ids = r["prefix_digests"]
-        if (k in found or r["length"] != 6144 or len(ids) != 32 or ids[-1] != r["output_digest"]
+        if (k in found or r["length"] != 6144 or len(ids) != probe_size or ids[-1] != r["output_digest"]
                 or r.get("cached_tokens", 6016) != 6016):
             raise ValueError("incorrect probe length, hit or hash chain")
         count_spec(r["speculative_decoding"])
@@ -78,6 +83,8 @@ def summarize(rows, backend, profile, reference, repeats=5):
         raise ValueError("missing, reordered or changed inputs")
     gold = {r["length"]: r["output_digest"] for r in select(reference, "request")}
     requests = select(rows, "request")
+    if measured_length(requests) != measured_length(select(reference, "request")):
+        raise ValueError("cannot pool legacy and current output lengths")
     if len(requests) != len(LENGTHS)*(repeats+1):
         raise ValueError("incomplete matrix")
     table = []
@@ -131,6 +138,9 @@ def paired_report(records, reference):
     header = records[0]
     modes = ["local", "rows"]
     reps = header["repeats"]
+    tokens = measured_length(select(records, "request"))
+    if tokens != header.get("output_tokens",64):
+        raise ValueError("pair output contract mismatch")
     if header["modes"] != modes or reps < 3 or header["ranks"] != 8:
         raise ValueError("expected TP8 with alternating local and row-sharded targets")
     lengths = [r["length"] for r in select(records, "prefix")]
@@ -145,6 +155,8 @@ def paired_report(records, reference):
         gold[524288] = next(row["output_digest"] for event in read(ROOT / "ds41-timeline.jsonl.gz")
                             if event.get("phase") == "reference" and event["plan"] == "tp8"
                             for row in event["rows"] if row["length"] == 524288 and row["slot"] == 0)
+    if tokens != 64:
+        gold = dict.fromkeys(lengths, digest(repeat_reference(tokens)))
     pairs = [[dict(model="DeepSeek-V4.1-Flash-1017", device="Ascend 950DT", topology="TP8",
                    accuracy=1, passed=True, rep=i, results=[]) for _ in modes] for i in range(reps)]
     gates = dict(required=[["repeat", n, 1] for n in lengths], min_gain=.01,
@@ -178,8 +190,8 @@ def paired_report(records, reference):
                 report = pairs[rep-1][arm]
                 if report.setdefault("order", order) != order:
                     raise ValueError("execution order changed between lengths")
-                report["results"].append(dict(case="repeat", length=n, batch_size=1, tokens=64, accuracy=1,
-                    passed=True, output_digest=r["output_digest"], input_digest=p["full_input"], checked_tokens=64,
+                report["results"].append(dict(case="repeat", length=n, batch_size=1, tokens=tokens, accuracy=1,
+                    passed=True, output_digest=r["output_digest"], input_digest=p["full_input"], checked_tokens=tokens,
                     timing_scope="host_first_to_last_delivery", prefix_hit_rate=r["hit_rate"],
                     tpot_ms=r["tpot_ms"], p95_ms=r["itl_p95_ms"]))
         stats = {k: metrics(samples[k], reps, n, p["expected"]) for k in modes}
@@ -214,7 +226,9 @@ def order_report(records):
             or records[0]["ranks"] != 8 or records[-1]["event"] != "completed"):
         raise ValueError("need the complete eight-rank order check")
     rows = records[1:-1]
-    expected = [(n, k) for n in (*LENGTHS, 524288) for k in (128, 119, 93)]
+    tokens = measured_length(records[:1])
+    lengths = (*LENGTHS, 524288) if tokens == 64 else LENGTHS
+    expected = [(n, k) for n in lengths for k in (128, 119, 93)]
     if [(r["length"], r["suffix"]) for r in rows] != expected:
         raise ValueError("incomplete order matrix")
     counts = {k: dict(pairs=0, compared=0, rounds=0) for k in ("repeat", "probe")}
@@ -225,6 +239,10 @@ def order_report(records):
         if (r["event"] != "order" or len(digests) != 8 or len(r["kept"]) != 8 or
                 not r["ok"] or len(set(digests)) != 1 or (repeat and r["reference"] != digests[0])):
             raise ValueError("failed order output check")
+        if tokens != 64 and (any(not bins or sum(bins[:-1]) >= tokens-1 or sum(bins) < tokens-1
+                                  for bins in r["kept"])
+                             or repeat and digests[0] != digest(repeat_reference(tokens))):
+            raise ValueError("incorrect order output length or reference")
         group = counts["repeat" if repeat else "probe"]
         for name, (i, j) in zip(names, ((0, 2), (1, 3), (4, 6), (5, 7)), strict=True):
             d = r["comparisons"][name]
@@ -249,14 +267,16 @@ def order_report(records):
 
 
 def default_report(records, reference):
-    if (not records or records[0] != dict(event="loaded", profile="upstream", target_40l=False, mx4=False)
+    if (not records or {k:v for k,v in records[0].items() if k != "output_tokens"} !=
+            dict(event="loaded", profile="upstream", target_40l=False, mx4=False)
             or records[-1]["event"] != "completed"):
         raise ValueError("not a complete default audit")
     modes = ("native", "fresh", "snapshot", "snapshot_graph")
     rows = records[1:-1]
     if [(r["mode"], r["suffix"]) for r in rows] != [(m, k) for m in modes for k in (128, 119, 93)]:
         raise ValueError("bad default audit matrix")
-    gold = select(reference, "request")[0]["output_digest"]
+    tokens = records[0].get("output_tokens",64)
+    gold = select(reference, "request")[0]["output_digest"] if tokens == 64 else digest(repeat_reference(tokens))
     inputs = {k: p["input_digest"] for k, p in probes(reference).items()}
     inputs[128] = select(reference, "prefix")[0]["full_input"]
     native, checks = {}, []
@@ -264,7 +284,7 @@ def default_report(records, reference):
         k, mode = r["suffix"], r["mode"]
         chain = r["prefix_digests"]
         if (r["event"] != "check" or r["length"] != 6144 or r["input_digest"] != inputs[k]
-                or r["tokens"] != (64 if k == 128 else 32) or len(chain) != r["tokens"]
+                or r["tokens"] != (tokens if k == 128 or tokens != 64 else 32) or len(chain) != r["tokens"]
                 or r["hits"] != (0 if mode == "native" else 6016) or chain[-1] != r["output_digest"]
                 or (k == 128 and r["repeat_ok"] and chain[-1] != gold)):
             raise ValueError("invalid default audit request")

@@ -12,6 +12,7 @@ import torch
 import torch.distributed as dist
 
 from hybridinfer import create
+from hybridinfer.benchmark_lengths import MIN_OUTPUT, rejection_schedule
 from hybridinfer.backends.ascend950.tpot41_profiles import PROFILES
 from hybridinfer.models.ds41 import BASE, digest
 from hybridinfer.core.timing import delivery_stats, round_timing
@@ -43,7 +44,7 @@ def ranks(args):
         from vllm_ds41_rank import distributed_rank
         from hybridinfer.backends.vllm_ascend.options import engine_options
         settings = engine_options(dict(model_dir=args.model_dir, prefill_chunk=args.chunk,
-                                       max_seq_len=max(16384, max(args.lengths)+2048),
+                                       max_seq_len=max(16384, max(args.lengths)+BASE+MIN_OUTPUT+16),
                                        trust_remote_code=args.trust_remote_code))
         with distributed_rank(settings) as cfg:
             yield dict(backend="vllm_ascend_model", vllm_config=cfg, kv_bytes=args.kv_gib << 30,
@@ -147,7 +148,7 @@ def device_trace(worker, request, *, direct, expected, folder):
     finally:
         if started:
             capture.stop()
-    ok = started and digest(result["token_ids"]) == expected and len(result["token_ids"]) == 64
+    ok = started and digest(result["token_ids"]) == expected and len(result["token_ids"]) == MIN_OUTPUT
     flag = torch.tensor(int(ok), dtype=torch.int32, device="npu")
     dist.all_reduce(flag, op=dist.ReduceOp.MIN)
     if not flag.item():
@@ -166,9 +167,9 @@ def select_graphs(worker, mode):
 
 def check_rollback(worker, request, greedy):
     """Inject known rejection locations after real draft forwards, outside all timed runs."""
-    sequence = list(range(6))*3
-    if len(greedy) != 1+sum(i+1 for i in sequence):
-        raise ValueError("rollback test needs the 64-token greedy reference")
+    if len(greedy) != request["max_new_tokens"]:
+        raise ValueError("rollback test needs the full greedy reference")
+    sequence = rejection_schedule(len(greedy))
     propose = worker.target.propose
     origin = worker.target.pages.prefix + len(request["suffix_ids"])
     observed = []
@@ -273,7 +274,7 @@ def run(args, setup):
                     select_graphs(worker, mode)
                 elif direct and rep == 0:
                     worker.target.set_graphs(mode.endswith("_graph"))
-                request = dict(prefix_ids=handles, suffix_ids=ids[-128:], max_new_tokens=64)
+                request = dict(prefix_ids=handles, suffix_ids=ids[-128:], max_new_tokens=MIN_OUTPUT)
                 if direct:
                     request.update(ignore_eos=True, dspark=mode.startswith("dspark"))
                 else:
@@ -284,12 +285,12 @@ def run(args, setup):
                 stats = result["stats"]
                 actual = digest(result["token_ids"])
                 hits = int(result["cache_hits"][0]) - (BASE if direct else 0)
-                good = actual == expected and hits == length-128 and len(result["token_ids"]) == 64
+                good = actual == expected and hits == length-128 and len(result["token_ids"]) == MIN_OUTPUT
                 vote = torch.tensor(int(good), dtype=torch.int32, device="npu")
                 dist.all_reduce(vote, op=dist.ReduceOp.MIN)
-                emit("request", mode=mode, length=length, rep=rep, phase="warmup" if rep == 0 else "measure",
+                emit("request", output_tokens=MIN_OUTPUT, mode=mode, length=length, rep=rep, phase="warmup" if rep == 0 else "measure",
                      output_digest=actual, ok=bool(vote.item()), hits=hits, hit_rate=hits/length,
-                     e2e_tps=64000/stats["elapsed_ms"], decode_tps=1000/stats["tpot_ms"],
+                     e2e_tps=MIN_OUTPUT*1000/stats["elapsed_ms"], decode_tps=1000/stats["tpot_ms"],
                      graph=worker.target.graph_stats() if direct else {}, **stats, **memory())
                 if not vote.item():
                     raise RuntimeError("output or hit count disagrees with archived TP8 case")
@@ -328,7 +329,7 @@ def run(args, setup):
                     select_graphs(worker, modes[-1])
                 for suffix in alternate_suffixes(args.model_dir, request["suffix_ids"]):
                     barrier()
-                    trial = dict(request, suffix_ids=suffix, max_new_tokens=32)
+                    trial = dict(request, suffix_ids=suffix, max_new_tokens=MIN_OUTPUT)
                     result = worker.infer(trial) if direct else native_request(worker, trial)
                     emit("prompt_probe", mode=modes[-1], **probe_result(ids, suffix, result))
             if args.check_alternate and length == 6144:
@@ -380,7 +381,7 @@ def main():
     p.add_argument("--cache", type=Path)
     p.add_argument("--tpot41-profile", choices=PROFILES,
                    help="use one TPOT41 66e099a graph with its original contiguous KV pointers")
-    p.add_argument("--lengths", type=int, nargs="+", choices=LENGTHS, default=LENGTHS)
+    p.add_argument("--lengths", type=int, nargs="+", choices=LENGTHS)
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--profile-lengths", type=int, nargs="+", choices=LENGTHS, default=[],
                    help="collect a separate TP8 device trace after the first token at each listed length")
@@ -403,7 +404,7 @@ def main():
     p.add_argument("--isolate-target", action="store_true",
                    help="probe T6 again after a T1-only history, preserving accepted rows up to the split")
     p.add_argument("--probe-outputs", action="store_true",
-                   help="record prefix digests for two 32-token cross-backend checks at 6K")
+                   help="record prefix digests for two 1024-token cross-backend checks at 6K")
     p.add_argument("--check-alternate", action="store_true",
                    help="also check two matched variants of the 6K prompt outside timing")
     p.add_argument("--trace-rounds", action="store_true",
@@ -419,12 +420,14 @@ def main():
     p.add_argument("--full-warmup", action="store_true", help="pin complete pages from a full warm prompt")
     p.add_argument("--compare-prefills", action="store_true", help="isolate chunk compilation and cache build shape")
     args = p.parse_args()
+    if args.lengths is None:
+        args.lengths = LENGTHS[:-1] if args.tpot41_profile else LENGTHS
     if args.tpot41_profile:
         expected = "ascend950" if args.tpot41_profile == "five_rows" else "tp8"
         if args.backend != expected:
             p.error(f"{args.tpot41_profile} requires {expected}")
-        if 524288 in args.lengths and expected == "tp8":
-            p.error("stock capacity includes the 1024-token system prefix and decode space")
+        if 524288 in args.lengths:
+            p.error("native profile capacity includes the system prefix, 1024 outputs and a speculative reserve")
     if args.compare_prefills and not (args.check_boundaries and args.compiled_prefill):
         p.error("--compare-prefills needs --check-boundaries --compiled-prefill")
     if args.full_warmup and args.backend != "direct":

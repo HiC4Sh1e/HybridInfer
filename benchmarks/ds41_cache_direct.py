@@ -1,4 +1,5 @@
 """Replay the clean 6K APC sequence on the model executor. No reference answers go to the model."""
+from hybridinfer.benchmark_lengths import MIN_OUTPUT
 import argparse
 from contextlib import contextmanager
 import json
@@ -66,7 +67,7 @@ def model_call(worker, call, detailed, writer, record, attention):
 def trial(worker, ids, gold, suffixes, case, emit, *, writer, observe=True, attention=False):
     key = None
     for index, suffix in enumerate([None]*6 + suffixes):
-        n = 64 if suffix is None else 32
+        n = MIN_OUTPUT
         base = dict(max_new_tokens=n, dspark=True, ignore_eos=True)
         record = observe and index in (0, 5, 6, 7)
         if index == 0:
@@ -85,7 +86,7 @@ def trial(worker, ids, gold, suffixes, case, emit, *, writer, observe=True, atte
         else:
             row = probe_result(ids, suffix, result)
         emit("sample", case=case, index=index, expected_hits=expected, trace=trace, **row)
-        if suffix is None and (len(result["token_ids"]) != 64 or row["output_digest"] != gold):
+        if suffix is None and (len(result["token_ids"]) != MIN_OUTPUT or row["output_digest"] != gold):
             raise RuntimeError("repeat prompt failed")
         if hits != expected:
             raise RuntimeError("incorrect cache hits")
@@ -153,7 +154,7 @@ if __name__ == "__main__":
     parser.add_argument("model_dir", type=Path)
     parser.add_argument("--tpot41", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--capacity", type=int, default=264192)
+    parser.add_argument("--capacity", type=int, default=262144+1024+MIN_OUTPUT+16)
     parser.add_argument("--chunk", type=int, default=2048)
     parser.add_argument("--kv-gib", type=int, default=4)
     parser.add_argument("--cases", nargs="+", choices=("initial", "shift", "zero", "shift-zero", "reuse", "natural", "alternate", "producer", "reverse"),

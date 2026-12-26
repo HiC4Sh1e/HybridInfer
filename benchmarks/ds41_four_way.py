@@ -8,6 +8,8 @@ import gzip
 import json
 
 from hybridinfer.core.timing import round_timing
+from hybridinfer.benchmark_lengths import MIN_OUTPUT, measured_length, repeat_reference
+from hybridinfer.models.ds41 import digest
 if __package__:
     from .ds41_stock_parity import probe_set
 else:
@@ -54,18 +56,19 @@ def metrics(samples, repeats, n, expected):
     if (len(samples) != repeats+1 or [r["rep"] for r in samples] != list(range(repeats+1))
             or [r["phase"] for r in samples] != ["warmup"]+["measure"]*repeats):
         raise ValueError("incomplete or duplicate warmups/requests")
+    tokens = measured_length(samples)
     gaps, rates, counts, rounds = [], [], [], []
     for r in samples:
         if r["ok"] is not True or r["output_digest"] != expected:
             raise ValueError("output differs from TPOT41-Stock")
         packets = r["packets"]
-        if not packets or sum(k for _, k in packets) != 64 or any(k < 1 or not isfinite(t) for t, k in packets):
-            raise ValueError("expected 64 delivered tokens")
+        if not packets or sum(k for _, k in packets) != tokens or any(k < 1 or not isfinite(t) for t, k in packets):
+            raise ValueError("unexpected number of delivered tokens")
         intervals = [0.]*(packets[0][1]-1)
         for (t, _), (u, k) in zip(packets, packets[1:]):
             intervals.extend([u-t]+[0.]*(k-1))
         if (min(intervals) < 0 or r["tpot_ms"] <= 0 or not isclose(mean(intervals), r["tpot_ms"])
-                or not isclose(sorted(intervals)[59], r["itl_p95_ms"], abs_tol=1e-6)
+                or not isclose(sorted(intervals)[ceil(.95*(tokens-1))-1], r["itl_p95_ms"], abs_tol=1e-6)
                 or not isclose(packets[0][0], r["ttft_ms"])):
             raise ValueError("bad delivery timeline")
         if not r["rep"]:
@@ -115,7 +118,7 @@ def metrics(samples, repeats, n, expected):
                 eligible=hit is not None and hit >= .95, acceptance=acceptance,
                 ttft_ms=mean(r["ttft_ms"] for r in samples[1:]), tpot_ms=tp,
                 token_gap_p95_ms=gaps[ceil(len(gaps)*.95)-1], token_gap_p99_ms=gaps[ceil(len(gaps)*.99)-1],
-                decode_tps=1000/tp, e2e_tps=64000/mean(r["elapsed_ms"] for r in samples[1:]))
+                decode_tps=1000/tp, e2e_tps=(tokens*1000)/mean(r["elapsed_ms"] for r in samples[1:]))
 
 
 def compare(paths, mode, repeats=5, lengths=LENGTHS):
@@ -127,12 +130,19 @@ def compare(paths, mode, repeats=5, lengths=LENGTHS):
                if r["backend"] == "tp8" and r["event"] == "prefix"}
     gold = {r["length"]: r["output_digest"] for r in reference
             if r["backend"] == "tp8" and r["event"] == "request" and r["ok"]}
+    all_lengths = set()
     for backend, label in LABELS.items():
         samples = defaultdict(list)
         data = read(paths[backend])
         if (not data or data[0]["event"] != "loaded" or data[-1]["event"] != "completed"
                 or any(r["backend"] != backend for r in data)):
             raise ValueError(f"{label} missing completed run")
+        tokens = measured_length(r for r in data if r["event"] == "request")
+        all_lengths.add(tokens)
+        if len(all_lengths) != 1:
+            raise ValueError("cannot compare different output lengths")
+        if tokens >= MIN_OUTPUT:
+            gold = dict.fromkeys(gold, digest(repeat_reference(tokens)))
         seen = set()
         for r in data:
             if r["event"] == "prefix":
@@ -148,7 +158,7 @@ def compare(paths, mode, repeats=5, lengths=LENGTHS):
                 if backend == "direct" and r.get("mode", mode) != mode:
                     raise ValueError("direct probe recorded under a different replay mode")
                 size, series = r["suffix"], r["prefix_digests"]
-                if len(series) != 32 or series[-1] != r["output_digest"] or size not in (119, 93):
+                if len(series) != (32 if tokens == 64 else tokens) or series[-1] != r["output_digest"] or size not in (119, 93):
                     raise ValueError("invalid non-repeat probe")
                 if backend == "tp8":
                     probes[size] = dict(prompt=r["input_digest"], reference=series, results={})
@@ -164,7 +174,7 @@ def compare(paths, mode, repeats=5, lengths=LENGTHS):
                 probe["results"][label] = dict(exact=first is None, first_difference=first,
                                                output_digest=r["output_digest"], decode_rounds=steps,
                                                draft_accepted=accepted, proposed=proposed,
-                                               acceptance=accepted/proposed, tokens_per_round=31/steps)
+                                               acceptance=accepted/proposed, tokens_per_round=(len(series)-1)/steps)
         for n in lengths:
             summary = metrics(samples[n], repeats, n, gold[n])
             rows.append(dict(backend=label, **summary))

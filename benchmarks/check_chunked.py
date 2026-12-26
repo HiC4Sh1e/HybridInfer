@@ -2,9 +2,11 @@
 import torch
 
 from hybridinfer import ContinuousBatcher, Engine, EngineConfig
+from hybridinfer.benchmark_lengths import MIN_OUTPUT, output_length
 
 
-def check(engine, reference, length, suffix=257, steps=24):
+def check(engine, reference, length, suffix=257, steps=MIN_OUTPUT):
+    steps = output_length(steps)
     hit = length - suffix
     prefix = [1, 2, 3, 4] * (hit // 4) + [1, 2, 3, 4][:hit % 4]
     engine.prime(prefix)

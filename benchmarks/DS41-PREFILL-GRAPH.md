@@ -453,8 +453,9 @@
 在完成八卡分配、设置权重及缓存目录、编译固定版 TPOT41 算子后，从 HybridInfer 根目录运行下列命令。两项测试分别在各自的预约内运行，结果目录应为空。主测试必须包含全部六档才能生成混合长度组。每个快照目录名等于目标输入长度减 128。
 
 ```bash
+# 本文历史数据为每请求 64 个输出。当前命令按 1K 生成，请配套重新生成参考。
 export LENGTHS=6144,16384,65536,131072,262144,524288
-export REPS=3 STEPS=16 DS41_OUTPUT=64 DS41_PREFILL_CHUNK=128
+export REPS=3 STEPS=16 DS41_OUTPUT=1024 DS41_PREFILL_CHUNK=128
 DS41_STAGE=timeline RESULTS="$PWD/results/timeline" python -m hybridinfer.ds41_bench
 DS41_STAGE=graphcheck RESULTS="$PWD/results/ablation" python -m hybridinfer.ds41_bench
 python -m hybridinfer.ds41_timeline_report results/timeline/observations.jsonl results/report   --ablation results/ablation/observations.jsonl

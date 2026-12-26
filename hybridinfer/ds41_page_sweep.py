@@ -1,4 +1,5 @@
 """Resident page-size and alias control. Warm every measured plan separately."""
+from .benchmark_lengths import MIN_OUTPUT
 import gc
 from time import perf_counter
 
@@ -40,23 +41,23 @@ def run(e, bench, cache, graphs, root, lengths):
                          end=now(), kv=worker.kv_stats(), free_gib=torch.npu.mem_get_info()[0]/2**30)
             def request(label,b,rep):
                 request = dict(prefix_ids=handles[:b], suffix_ids=[p[-128:] for p in ids[:b]],
-                               max_new_tokens=64, plan=plans[str(n),b])
+                               max_new_tokens=MIN_OUTPUT, plan=plans[str(n),b])
                 events = []
                 def observe(tag,j,data):
                     if tag in ("first","packet"):
                         events.append((tag,j,now()))
                 sync()
                 begin = now()
-                result = worker.infer(request, observer=observe)
+                result = worker.infer(request, observer=observe, ignore_eos=True)
                 end = now()
                 out = result["token_ids"]
-                if any(len(v)!=64 for v in out) or result["cache_hits"]!=[n-128]*b:
+                if any(len(v)!=MIN_OUTPUT for v in out) or result["cache_hits"]!=[n-128]*b:
                     raise RuntimeError("unexpected sweep length or prefix")
                 hashes = [digest(v) for v in out]
                 baseline = targets.setdefault(n,hashes)
                 bad = _agree(e, hashes!=baseline[:b])
                 first = events[0][2]
-                bench.record("sweep_request", kind=kind, length=n, batch=b, rep=rep, phase=label,
+                bench.record("sweep_request", tokens=MIN_OUTPUT, kind=kind, length=n, batch=b, rep=rep, phase=label,
                              plan=request["plan"], begin=begin, end=end, bad_ranks=bad,
                              first=first, last=events[-1][2], packets=[v for k,j,v in events if k=="packet"],
                              input_digest=[digest(p) for p in ids[:b]], output_digest=hashes)

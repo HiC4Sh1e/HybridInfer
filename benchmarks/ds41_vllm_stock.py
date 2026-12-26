@@ -1,4 +1,5 @@
 """One vLLM V1 controller, normal multiprocess model runner, scheduler and APC."""
+from hybridinfer.benchmark_lengths import MIN_OUTPUT
 import argparse
 import json
 from pathlib import Path
@@ -19,8 +20,8 @@ def request_row(result, length, expected, rep):
     cached, = result["cache_hits"]
     hits = None if cached is None else max(0, cached-BASE)
     actual = digest(tokens)
-    return dict(mode="vllm", length=length, rep=rep, phase="measure" if rep else "warmup",
-                ok=len(tokens) == 64 and actual == expected, output_digest=actual,
+    return dict(mode="vllm", output_tokens=MIN_OUTPUT, length=length, rep=rep, phase="measure" if rep else "warmup",
+                ok=len(tokens) == MIN_OUTPUT and actual == expected, output_digest=actual,
                 hits=hits, engine_cached_tokens=cached,
                 hit_rate=None if hits is None else hits/length, **result["stats"])
 
@@ -35,7 +36,7 @@ def run(args):
     if args.output.exists() or len(set(args.lengths)) != len(args.lengths) or args.repeats < 1:
         raise ValueError("need a fresh output, distinct lengths and positive repeats")
     samples = {n: comparison_input(args.model_dir, args.tpot41, n) for n in args.lengths}
-    capacity = max(16384, max(args.lengths)+2048, args.capacity or 0)
+    capacity = max(16384, max(args.lengths)+BASE+MIN_OUTPUT+16, args.capacity or 0)
     config = dict(model="ds41", backend="vllm_ascend", model_dir=str(args.model_dir),
                   max_seq_len=capacity, prefill_chunk=args.chunk, enable_prefix_caching=not args.no_apc,
                   gpu_memory_utilization=args.memory, trust_remote_code=args.trust_remote_code)
@@ -68,7 +69,7 @@ def run(args):
             # vLLM installs the prefix during an ordinary untimed warmup.
             # Report the engine's own hit count, including any alignment loss.
             for rep in range(args.repeats+1):
-                req = dict(token_ids=ids, max_new_tokens=64, ignore_eos=True)
+                req = dict(token_ids=ids, max_new_tokens=MIN_OUTPUT, ignore_eos=True)
                 if inspect and n == 6144 and rep == 0:
                     result, extra = capture_prefill(worker, req)
                 else:
@@ -79,7 +80,7 @@ def run(args):
                     raise RuntimeError("output differs from TPOT41-Stock")
             if n == 6144:
                 for suffix in alternate_suffixes(args.model_dir, ids[-128:]):
-                    req = dict(token_ids=ids[:-128]+suffix, max_new_tokens=32, ignore_eos=True)
+                    req = dict(token_ids=ids[:-128]+suffix, max_new_tokens=MIN_OUTPUT, ignore_eos=True)
                     trial, extra = capture_prefill(worker, req) if inspect else (worker.infer(req), {})
                     emit("prompt_probe", **probe_result(ids, suffix, trial), **extra)
         # Complete and flush every unprofiled request before warming the profiler.
@@ -87,7 +88,7 @@ def run(args):
             ids, gold = samples[n]
             # The small profiling pool can evict an earlier sliding-window
             # prefix. Refresh it outside the capture and retain the evidence.
-            warm = worker.infer(dict(token_ids=ids, max_new_tokens=64, ignore_eos=True))
+            warm = worker.infer(dict(token_ids=ids, max_new_tokens=MIN_OUTPUT, ignore_eos=True))
             row = request_row(warm, n, gold, 0)
             emit("profile_warmup", **row)
             if not row["ok"]:
@@ -111,13 +112,13 @@ def run(args):
                         raise RuntimeError("cache reset failed")
                     observe = run_id + 1 == args.repeat_probes
                     for _ in range(args.repeats+1):
-                        res = worker.infer(dict(token_ids=ids, max_new_tokens=64, ignore_eos=True))
+                        res = worker.infer(dict(token_ids=ids, max_new_tokens=MIN_OUTPUT, ignore_eos=True))
                         if digest(res["token_ids"]) != gold:
                             raise RuntimeError("complete prompt did not reproduce")
                     for suffix in alternate_suffixes(args.model_dir, ids[-128:]):
                         if observe:
                             worker.engine.collective_rpc("ds41_trace_begin")
-                        trial = worker.infer(dict(token_ids=ids[:-128]+suffix, max_new_tokens=32, ignore_eos=True))
+                        trial = worker.infer(dict(token_ids=ids[:-128]+suffix, max_new_tokens=MIN_OUTPUT, ignore_eos=True))
                         trace = None
                         if observe:
                             (trace,) = [s for s in worker.engine.collective_rpc("ds41_trace_end") if s is not None]

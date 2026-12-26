@@ -1,4 +1,5 @@
 """Contiguous versus page-backed DS41. Separate admission timing from decode replay."""
+from .benchmark_lengths import ds41_output
 import gc
 import os
 from time import perf_counter
@@ -59,14 +60,14 @@ def run(e, bench, cache, graphs, root, lengths):
     prefill = PrefillGraphs(e)
     primary, reference, packets, signatures, prompts = {}, {}, {}, {}, {}
     serial = 0
-    limit = int(os.getenv("DS41_OUTPUT", "64"))
+    limit = ds41_output()
 
     def phase(worker, kind):
         nonlocal serial
         is_page = kind == "paged"
         modes = capture(worker, lengths)
         sync()
-        bench.record("pages_setup", kind=kind, end=now(), steps=steps, repeats=reps,
+        bench.record("pages_setup", output_limit=limit, kind=kind, end=now(), steps=steps, repeats=reps,
                      free_gib=torch.npu.mem_get_info()[0]/2**30, kv=worker.kv_stats())
         for case, ns, batches in workloads(lengths):
             start = now()
@@ -106,9 +107,11 @@ def run(e, bench, cache, graphs, root, lengths):
                 sync()
                 nc = len(prefill.graphs)
                 begin = now()
-                result = worker.infer(request, observer=observe)
+                result = worker.infer(request, observer=observe, ignore_eos=True)
                 end = now()
                 output = result["token_ids"]
+                if any(len(row) != limit for row in output):
+                    raise RuntimeError("incomplete page request")
                 rows = summarize(events, [n for n,j in subset], output, result["cache_hits"])
                 failures, changed = 0, []
                 for j,(key,row,ids) in enumerate(zip(subset, rows, output, strict=True)):

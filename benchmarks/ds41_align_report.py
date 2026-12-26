@@ -18,6 +18,7 @@ def quality(stock, samples):
 
 def report(path, stock):
     from hybridrsi.experiment import evaluate_replays
+    from hybridinfer.benchmark_lengths import measured_length
     rows, ref = load(path), load(stock)
     for backend, data in (("direct", rows), ("vllm", ref)):
         if (data[0]["event"] != "loaded" or data[-1]["event"] != "completed"
@@ -74,6 +75,7 @@ def report(path, stock):
     for n in lengths:
         prompt = prefixes[n]
         gold = prompt["reference"]
+        tokens = measured_length(stock_requests[n])
         clean, trials = requests[n][:6], requests[n][6:]
         if (len(clean) != 6 or any(x["event"] != "request" or x["mode"] != "clean" for x in clean)
                 or [r["hits"] for r in clean] != [0]+[n-128]*5):
@@ -91,13 +93,13 @@ def report(path, stock):
             timings[n][name] = metrics(logs, repeats, n, gold)
             for row in logs:
                 if (row["hits"] != n-128 or row["replays"] != len(row["speculative_decoding"]["rounds"])
-                        or row["replays"] != 11):
+                        or measured_length([row]) != tokens or row["replays"] != (tokens+4)//6):
                     raise ValueError("unexpected replay count or prefix hits")
                 if not row["rep"]:
                     continue
                 by_arm[name][row["rep"]-1]["results"].append(dict(
-                    case="repeat", length=n, batch_size=1, tokens=64, accuracy=1, passed=True,
-                    output_digest=row["output_digest"], input_digest=prompt["full_input"], checked_tokens=64,
+                    case="repeat", length=n, batch_size=1, tokens=tokens, accuracy=1, passed=True,
+                    output_digest=row["output_digest"], input_digest=prompt["full_input"], checked_tokens=tokens,
                     timing_scope="host_first_to_last_delivery", prefix_hit_rate=row["hit_rate"],
                     tpot_ms=row["tpot_ms"], p95_ms=row["itl_p95_ms"]))
     gates = dict(required=[["repeat", n, 1] for n in lengths], min_gain=.01,

@@ -1,4 +1,5 @@
 """TP8 KV pool, identical graph controls, and real fixed-output decode."""
+from .benchmark_lengths import MIN_OUTPUT
 import gc
 import os
 from time import perf_counter
@@ -35,7 +36,7 @@ def run(e, bench, cache, graphs, root, lengths):
     e.npu_graph = None
     gc.collect()
     torch.npu.empty_cache()
-    bench.record("pool_setup", batches=batches, option=option, reps=bench.REPS,
+    bench.record("pool_setup", output_limit=MIN_OUTPUT, batches=batches, option=option, reps=bench.REPS,
                  steps=bench.STEPS, lengths=lengths, mixed=mixed, end=now())
 
     def phase(kind):
@@ -93,7 +94,7 @@ def run(e, bench, cache, graphs, root, lengths):
                 hashes = [digest(row) for row in out]
                 prefix = [digest(row[:64]) for row in out]
                 bad = _agree(e, hashes != outputs.setdefault((name,b,limit), hashes)
-                             or prefix != outputs[name,8,64][:b])
+                             or [digest(row[:MIN_OUTPUT]) for row in out] != outputs[name,8,MIN_OUTPUT][:b])
                 ctr = controls(np.stack(packets))
                 counts = np.cumsum(ctr[...,1], axis=0)+1
                 intervals = np.diff([first[0]]+stamps)
@@ -106,12 +107,12 @@ def run(e, bench, cache, graphs, root, lengths):
                              packet_ms=np.percentile(intervals,[50,95,99,100]).tolist(),
                              n_packets=len(stamps), last_pos=ctr[-1,:,0].tolist(), changes=changes,
                              hits=res["cache_hits"], before=before, after=w.kv_stats(), tpot=tpot,
-                             throughput=b*limit*1000/(end-t0), output=hashes, first64=prefix,
+                             throughput=b*limit*1000/(end-t0), output=hashes, first64=prefix, first1024=[digest(row[:MIN_OUTPUT]) for row in out],
                              eos=[row.count(e.eos_id) for row in out], bad_ranks=bad)
                 if bad:
                     raise RuntimeError("fixed-output mismatch")
 
-            request(8,64,0,chosen[name,8],0)
+            request(8,MIN_OUTPUT,0,chosen[name,8],0)
             for b in SIZES:
                 paths = [("base","tp8" if b == 1 else "both"), ("tuned",chosen[name,b])]
                 for rep in range(bench.REPS+1):
@@ -131,7 +132,7 @@ def run(e, bench, cache, graphs, root, lengths):
                     if kind == "keys" and b != 8:
                         continue
                     plan = chosen[name,b]
-                    request(b,64,0,plan,0)
+                    request(b,MIN_OUTPUT,0,plan,0)
                     # A 32K untruncated decode for each lane, including after EOS.
                     request(b,32768,0,plan,1)
                     if b == 8 and kind != "keys":

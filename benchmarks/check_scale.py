@@ -180,6 +180,8 @@ def delivery(x, slot):
 def audit_scale(data, ref, previous, *, check_only=False):
     require(data[-1]["event"]=="scale_complete", "incomplete comparison")
     setup, = [x for x in data if x["event"]=="scale_ready"]
+    short = setup.get("output_limit",64)
+    require(short in (64,1024), "unsupported short output")
     reps,steps = setup["reps"],setup["steps"]
     installed, packets, outputs = {}, {}, {}
     cases = defaultdict(list)
@@ -228,12 +230,12 @@ def audit_scale(data, ref, previous, *, check_only=False):
                 (not rep or is_long==(limit==32768)), "wrong request stage")
         check_request(x)
         require(x["hits"]==[n-128 for n in lengths] and min(h/n for n,h in zip(lengths,x["hits"]))>=.95
-                and x["first64"]==expected and x["output"]==outputs.setdefault((c,b,limit),x["output"])
+                and x[f"first{short}"]==expected and x["output"]==outputs.setdefault((c,b,limit),x["output"])
                 and len(x["output"])==b, "outputs or hits differ")
         if limit==32768:
             require((c,b) in long and (c!="mixed" or x["output"]==previous[b]), "incorrect long sequence")
         else:
-            require(limit==64 and x["output"]==expected and (c,b) in SCENES, "incorrect short sequence")
+            require(limit==short and x["output"]==expected and (c,b) in SCENES, "incorrect short sequence")
         if rep:
             real[c,b,limit,a].append(x)
         else:
@@ -294,7 +296,7 @@ def audit_compatibility(data, check, ref, previous):
                 result["install",x["case"]] = x["inputs"]
             if x["event"]=="scale_replay":
                 result["replay",x["case"],x["batch"]] = (x["digest"],x["tokens"])
-            if x["event"]=="scale_request" and x["limit"]==64:
+            if x["event"]=="scale_request" and x["limit"] in (64,1024):
                 result["output",x["case"],x["batch"]] = x["output"]
         return result
 
@@ -306,6 +308,8 @@ def audit_compatibility(data, check, ref, previous):
 
 def audit_candidate_single(data, original, ref):
     """Long B1 opt-in. Check paired packets against the independent stock process."""
+    short = data[0].get("output_limit",64)
+    require(short in (64,1024), "unsupported B1 output")
     setup = data[0]
     require(data[-1]["event"]=="scale_complete" and setup.get("singles_only") and
             not setup["reference"] and setup["reps"]==7 and setup["steps"]==24,
@@ -343,15 +347,15 @@ def audit_candidate_single(data, original, ref):
             trials[case,rep].append(dict(m,rep=rep-1,order=order))
             continue
         check_request(x)
-        require(x["hits"]==[int(case)-128]*b and x["first64"]==[ref[t] for t in gold[case][:b]]
+        require(x["hits"]==[int(case)-128]*b and x[f"first{short}"]==[ref[t] for t in gold[case][:b]]
                 and x["output"]==outputs.setdefault((case,b,x["limit"]),x["output"]),
                 "single prefix or output differs")
         if not rep:
-            require(b==8 and x["limit"]==64 and x["output"]==x["first64"],"bad warmup")
+            require(b==8 and x["limit"]==short and x["output"]==x[f"first{short}"],"bad warmup")
             warm.add((case,is_long,arm))
             continue
-        require(b==1 and x["limit"]==(32768 if is_long else 64) and
-                (is_long or x["output"]==x["first64"]), "bad single length")
+        require(b==1 and x["limit"]==(32768 if is_long else short) and
+                (is_long or x["output"]==x[f"first{short}"]), "bad single length")
         real[case,x["limit"],arm].append(x)
     require(len(warm)==16 and len(trials)==48 and len(real)==16,"incomplete single sweep")
     summary = []
@@ -369,12 +373,12 @@ def audit_candidate_single(data, original, ref):
                    stock_ms=g["baseline_ms"],candidate_ms=g["candidate_ms"],
                    gain=g["gain"],ci_low=g["paired_ci95"][0],ci_high=g["paired_ci95"][1],
                    p95_growth=g["p95_growth"],passed=g["passed"])
-        for limit in (64,32768):
+        for limit in (short,32768):
             if limit==32768 and n<262144:
                 continue
             for arm in ARMS:
                 runs = real[c,limit,arm]
-                require([t["rep"] for t in runs]==([1,2,3] if limit==64 else [1]), "single missing request")
+                require([t["rep"] for t in runs]==([1,2,3] if limit==short else [1]), "single missing request")
                 row[f"{arm}_{limit}_tpot_ms"] = mean(t["tpot"][0] for t in runs)
                 row[f"{arm}_{limit}_ttft_ms"] = mean(t["first"][0]-t["begin"] for t in runs)
                 dist = delivery_metrics(delivery(x,0) for x in runs)

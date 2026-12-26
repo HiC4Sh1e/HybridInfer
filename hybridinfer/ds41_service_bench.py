@@ -1,4 +1,5 @@
 """Factory-level second run. Hold the allocator fixed while varying mixed decode graphs."""
+from .benchmark_lengths import MIN_OUTPUT, checked_batch
 import os
 from pathlib import Path
 from time import perf_counter
@@ -54,10 +55,10 @@ def run(model_dir, bench):
         # replication path, even when the snapshot API has not populated siblings.
         length = max(mixed)
         w.cache.load(root/str(length-128), ids[length][0][:-128])
-        result = w.infer(dict(token_ids=ids[length],max_new_tokens=64))
+        result = w.infer(dict(token_ids=ids[length],max_new_tokens=MIN_OUTPUT),ignore_eos=True)
         stat = w.kv_stats()
         bench.record("service_pin", ms=now(), kv=stat, hits=result["cache_hits"],
-                     inputs=[digest(p) for p in ids[length]], outputs=[digest(p) for p in result["token_ids"]])
+                     inputs=[digest(p) for p in ids[length]], output_tokens=MIN_OUTPUT, outputs=[digest(p) for p in checked_batch(result, 8)])
         if stat["aliases"] != 700 or result["cache_hits"] != [length-128]*8:
             raise RuntimeError("shared prefix not replicated")
         w.unpin()
@@ -71,11 +72,11 @@ def run(model_dir, bench):
         for b in sizes:
             gold = None
             req = dict(prefix_ids=handles[:b], suffix_ids=[p[-128:] for p in paths[:b]])
-            short = w.infer(dict(req,max_new_tokens=64))
-            outputs = [digest(row) for row in short["token_ids"]]
+            short = w.infer(dict(req,max_new_tokens=MIN_OUTPUT),ignore_eos=True)
+            outputs = [digest(row) for row in checked_batch(short, b)]
             automatic = w.reset(b)
             graph = next(name for (size,name),item in w.graphs.items() if size==b and item is automatic)
-            bench.record("service_dispatch", batch=b, ms=now(), graph=graph, outputs=outputs,
+            bench.record("service_dispatch", batch=b, output_tokens=MIN_OUTPUT, ms=now(), graph=graph, outputs=outputs,
                          hits=short["cache_hits"], kv=w.kv_stats())
             for other in ("both","both_v11"):
                 for rep in range(bench.REPS+1):

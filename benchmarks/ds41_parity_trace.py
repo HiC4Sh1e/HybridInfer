@@ -1,4 +1,5 @@
 """Opt-in, untimed DS41 prefill and proposal fingerprints. Never log input or output IDs."""
+from hybridinfer.benchmark_lengths import MIN_OUTPUT
 from contextlib import ExitStack
 from hashlib import sha256
 import json
@@ -121,11 +122,12 @@ def trace_probes(worker, ids, model_dir, output, *, direct, writer=True, complet
                 if worker.reset_prefix_cache() is False:
                     raise RuntimeError("could not clear the stock prefix cache")
                 if cut:
+                    # Cache construction only. Decoding here could add a complete page beyond cut.
                     worker.infer(dict(token_ids=ids[:cut], max_new_tokens=1, ignore_eos=True))
                 request = dict(token_ids=prompt)
                 worker.engine.collective_rpc("ds41_trace_begin")
             try:
-                result = worker.infer(dict(request, max_new_tokens=32, ignore_eos=True))
+                result = worker.infer(dict(request, max_new_tokens=MIN_OUTPUT, ignore_eos=True))
             finally:
                 if not direct:
                     (sample,) = [s for s in worker.engine.collective_rpc("ds41_trace_end") if s is not None]

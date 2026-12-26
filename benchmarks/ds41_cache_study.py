@@ -2,6 +2,7 @@
 
 All captures are untimed. Keep the clean engine's first answer as the reference.
 """
+from hybridinfer.benchmark_lengths import MIN_OUTPUT
 import argparse
 import json
 from pathlib import Path
@@ -49,7 +50,7 @@ def study(worker, args, ids, gold, suffixes, emit):
         if reset and worker.reset_prefix_cache() is not True:
             raise RuntimeError("failed to reset the stock cache")
         for index, suffix in enumerate([None]*6 + suffixes):
-            n = 64 if suffix is None else 32
+            n = MIN_OUTPUT
             prompt = ids if suffix is None else ids[:-128]+suffix
             req = dict(token_ids=prompt, max_new_tokens=n, ignore_eos=True)
             if salt is not None:
@@ -71,7 +72,7 @@ def study(worker, args, ids, gold, suffixes, emit):
             else:
                 row = probe_result(ids, suffix, result)
             emit("sample", case=case, index=index, expected_hits=expected, trace=trace, **row)
-            if suffix is None and (len(result["token_ids"]) != 64 or row["output_digest"] != gold):
+            if suffix is None and (len(result["token_ids"]) != MIN_OUTPUT or row["output_digest"] != gold):
                 raise RuntimeError("repeat prompt failed")
             if hits != expected:
                 raise RuntimeError(f"cache isolation failed for {case} request {index}, {hits} != {expected}")
@@ -105,7 +106,7 @@ if __name__ == "__main__":
     p.add_argument("model_dir", type=Path)
     p.add_argument("--tpot41", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
-    p.add_argument("--capacity", type=int, default=264192)
+    p.add_argument("--capacity", type=int, default=262144+1024+MIN_OUTPUT+16)
     p.add_argument("--chunk", type=int, default=2048)
     p.add_argument("--memory", type=float, default=.90)
     p.add_argument("--namespaces", type=int, default=2)

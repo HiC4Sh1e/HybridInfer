@@ -32,14 +32,15 @@ class TestBench(unittest.TestCase):
         result = self._run()
         self.assertTrue(result["passed"])
         self.assertEqual(len(result["results"]), 6)
-        self.assertEqual(result["tokens"], 2 * (2 + 4 + 8) * 4 * 2)
+        self.assertEqual(result["tokens"], 2 * (2 + 4 + 8) * 1023 * 2)
         self.assertEqual(result["engine_stats"]["prime_tokens"], 246)
         for row in result["results"]:
             b = row["batch_size"]
             self.assertEqual(row["prefix_hits"], [123 * (row["length"] // 128)] * b)
-            self.assertEqual(row["checked_tokens"], (4 + 1) * 2 * b)
+            self.assertEqual(row["checked_tokens"], 1024 * 2 * b)
             self.assertAlmostEqual(row["throughput_tps"], 1000 * b / row["tpot_ms"])
-            self.assertEqual(row["sample_count"], 8)
+            self.assertEqual(row["sample_count"], 2046)
+            self.assertEqual(row["output_tokens"], 1024)
             self.assertGreater(row["p95_ms"], 0)
             self.assertGreater(row["ttft_ms"], 0)
             self.assertGreaterEqual(row["prefix_hit_rate"], 0.95)
@@ -51,7 +52,8 @@ class TestBench(unittest.TestCase):
         self.assertEqual(cold["prefix_hit_rate"], 0)
         self.assertEqual(warm["output_digest"], cold["output_digest"])
         self.assertEqual(warm["output_digest"], block["output_digest"])
-        self.assertEqual(block["sample_count"] * 4, warm["sample_count"])
+        self.assertEqual(block["sample_count"], 256 * 6 * 2)
+        self.assertEqual(block["tokens"], warm["tokens"])
         self.assertNotEqual(warm["results"][0]["timing_scope"], block["results"][0]["timing_scope"])
 
     def test_detect_mismatch(self):
@@ -69,6 +71,8 @@ class TestBench(unittest.TestCase):
         self.assertTrue(all(not row["passed"] for row in result["results"]))
 
     def test_matrix_and_cli(self):
+        self.assertEqual(bench.parse_args([]).decode_tokens, 1023)
+        self.assertEqual(bench.parse_args(["--decode-tokens", "32767"]).decode_tokens, 32767)
         self.assertEqual(tuple(bench.parse_args([]).lengths),
                          (6144, 16384, 65536, 131072, 262144, 524288))
         self.assertEqual(bench.parse_args(["--lengths", "6k,16K"]).lengths, [6144, 16384])
@@ -76,7 +80,7 @@ class TestBench(unittest.TestCase):
         self.assertEqual(bytes(list(prompts[0])), bench.CHINESE)
         self.assertEqual(len({tuple(row) for row in prompts}), 8)
         self.assertEqual(hits, [35] * 8)
-        for options in (["--graph"], ["--decode-block", "3"], ["--batches", "0"],
+        for options in (["--graph"], ["--decode-block", "0"], ["--batches", "0"],
                         ["--case", "agentx"], ["--lengths", "6K,6144"],
                         ["--lengths", "1024K"], ["--prefix-hit-rate", "1"]):
             with self.subTest(args=options), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -127,6 +131,7 @@ class TestAgentX(unittest.TestCase):
                 self.assertEqual(row["input_lengths"], [2560, 2624])
                 self.assertEqual(row["prefix_hits"], [2432, 2496])
                 self.assertEqual(row["trace_output_lengths"], [144, 144])
+                self.assertEqual(row["output_tokens"], 1024)
                 self.assertEqual(row["length"], 2624)
 
 

@@ -1,5 +1,6 @@
 """Batch gates against independent TP8 replays on each real prompt."""
 from __future__ import annotations
+from .benchmark_lengths import MIN_OUTPUT
 
 import os
 import time
@@ -83,11 +84,12 @@ def run_batches(e, bench, cache, graphs, root, lengths):
     smoke = [e.encode_turn(x) for x in ("简述投机解码的计算过程。", "五加三等于多少？",
              "请用中文给出两个海洋动物。", "翻译成英文：太阳", "2, 4, 8, 16,",
              "请简述张量并行。", "地球的天然卫星叫什么？", "A short haiku about dawn")][:max(sizes)]
-    ref = [worker.infer(dict(token_ids=ids, max_new_tokens=24, plan="tp8"))["token_ids"]
+    ref = [worker.infer(dict(token_ids=ids, max_new_tokens=MIN_OUTPUT, plan="tp8"),ignore_eos=True)["token_ids"]
            for ids in smoke]
     for b in sizes:
-        out = worker.infer(dict(token_ids=smoke[:b], max_new_tokens=24))
-        failures = _agree(e, sum(x != y for x, y in zip(ref[:b], out["token_ids"], strict=True)))
+        out = worker.infer(dict(token_ids=smoke[:b], max_new_tokens=MIN_OUTPUT),ignore_eos=True)
+        failures = _agree(e, sum(len(x) != MIN_OUTPUT or x != y
+                                 for x, y in zip(ref[:b], out["token_ids"], strict=True)))
         bench.record("batch_smoke", batch=b, mismatches=failures, rounds=out["rounds"],
                      lengths=list(map(len, smoke[:b])), emitted=list(map(len, out["token_ids"])))
         if failures:

@@ -45,7 +45,7 @@ class FourWay(unittest.TestCase):
             worker = Mock()
             worker.target.compiled_prefill = True
             worker.pin.return_value = worker.pin_pages.return_value = "key"
-            results = dict(token_ids=[7]*32, cache_hits=[7040], stats={"speculative_decoding": None})
+            results = dict(token_ids=[7]*1024, cache_hits=[7040], stats={"speculative_decoding": None})
             worker.infer.return_value = results
             base = Path(tmp)
             with patch.object(ds41_boundaries, "alternate_suffixes", return_value=([2]*119, [3]*93)):
@@ -73,7 +73,7 @@ class FourWay(unittest.TestCase):
             worker.engine.collective_rpc.return_value = [dict(verify=[]),None]
             worker.infer.side_effect = lambda r:dict(token_ids=[7]*r["max_new_tokens"], cache_hits=[7040],
                                                      stats={"speculative_decoding":None})
-            with patch.object(bench, "comparison_input", return_value=([1]*7168, digest([7]*64))), \
+            with patch.object(bench, "comparison_input", return_value=([1]*7168, digest([7]*1024))), \
                     patch.object(bench, "alternate_suffixes", return_value=([2]*119,[3]*93)), \
                     patch.object(ds41_parity_trace, "stock_worker", return_value=worker), patch("builtins.print"):
                 bench.run(args)
@@ -132,7 +132,7 @@ class FourWay(unittest.TestCase):
 
                 def respond(req):
                     count = req["max_new_tokens"]
-                    cached = next(hits) if count == 32 else 0
+                    cached = next(hits) if req.get("suffix_ids", req.get("token_ids"))[-1] != 1 else 0
                     return dict(token_ids=[7]*count, cache_hits=[cached], stats={"speculative_decoding": None})
 
                 return respond
@@ -245,7 +245,7 @@ class FourWay(unittest.TestCase):
             round_timing(packets[::-1])
 
     def test_user_prefix_excludes_system_anchor(self):
-        result = dict(token_ids=list(range(64)), cache_hits=[7040], stats={})
+        result = dict(token_ids=list(range(1024)), cache_hits=[7040], stats={})
         row = request_row(result, 6144, digest(result["token_ids"]), 1)
         self.assertTrue(row["ok"])
         self.assertEqual(row["hits"], 6016)
