@@ -17,9 +17,9 @@ def label(name):
     return name[:88]
 
 
-def steady_intervals(events, rounds):
+def steady_intervals(events, rounds, *, marker="dsv41_mix_t6_aux_greedy"):
     """Start-to-start intervals of identical T6 projections, in post-barrier nanoseconds."""
-    markers = [t for t, _, op in events if op.startswith("dsv41_mix_t6_aux_greedy")]
+    markers = [t for t, _, op in events if op.startswith(marker)]
     if len(markers) != rounds or rounds < 2 or any(x >= y for x,y in zip(markers, markers[1:])):
         raise ValueError("expected one distinct T6 MIX projection per verification round")
     spans = [(y-x)/1000 for x,y in zip(markers, markers[1:])]
@@ -49,7 +49,7 @@ def steady_intervals(events, rounds):
                 steady_gap_before_us={k:v/scale for k,v in gaps.items()})
 
 
-def reduce_rank(rows, rounds, *, steady=False, coverage=False):
+def reduce_rank(rows, rounds, *, steady=False, coverage=False, marker="dsv41_mix_t6_aux_greedy"):
     events = []
     for r in rows:
         op = r["OP Type"]
@@ -91,7 +91,7 @@ def reduce_rank(rows, rounds, *, steady=False, coverage=False):
                 tasks_per_round=len(events)/rounds, **counts,
                 op_us={k: v/scale for k,v in totals.items()},
                 gap_before_us={k: v/scale for k,v in gaps.items()},
-                **(steady_intervals(events, rounds) if steady else {}))
+                **(steady_intervals(events, rounds, marker=marker) if steady else {}))
 
 
 def summarize(folder, *, steady=False):
