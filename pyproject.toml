@@ -14,3 +14,6 @@ tpot41 = ["tokenizers"]
 
 [tool.setuptools.packages.find]
 include = ["hybridinfer*"]
+
+[tool.setuptools.package-data]
+"hybridinfer.backends.cpu" = ["calibration.json"]

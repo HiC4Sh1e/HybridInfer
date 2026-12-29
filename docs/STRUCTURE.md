@@ -16,6 +16,7 @@ HybridInfer/
 │   ├── models/                       DS41 token 约定、单请求循环、本地参考模型
 │   ├── hardware/ascend950.py          共享的昇腾图捕获工具
 │   ├── backends/
+│   │   ├── cpu/                      本地执行引擎、CPU worker、TP8 校准表与仿真
 │   │   ├── tpot41/
 │   │   │   ├── sources.py            确定外部 engine 包，防止跨实现混载
 │   │   │   └── ascend950/            四核单请求、多批图、KV、Attention、MoE
@@ -44,12 +45,13 @@ HybridInfer/
 
 | 后端和模式 | 调度、KV 与模型边界 | 主要入口 |
 |---|---|---|
+| `cpu / local` | CPUWorker 调用本地滑窗模型，复用通用队列和前缀缓存。虚拟时钟只读取工作负载和校准表 | [local.py](../hybridinfer/backends/cpu/local.py) · [计时仿真](CPU.md) |
 | `tpot41 / single` | 适配器检查单条输入、词表、最大输出和容量。外部 TPOT41 负责预填、连续 KV、草稿、验证及双槽图回放。HybridInfer 汇总 token 和统计 | [single.py](../hybridinfer/backends/tpot41/ascend950/single.py) → [TPOTEngine.generate_stream](https://github.com/HiC4Sh1e/tpot41/blob/94dc242ac744428c818ac24dd41c82f1792c2fbc/engine/backbone.py) |
 | `tpot41 / batch` | HybridInfer 维护槽位、前缀、批计划、捕图和输出边界。外部模型和算子执行每层计算 | [ds41_runtime.py](../hybridinfer/backends/tpot41/ascend950/ds41_runtime.py) → [ds41_batch.py](../hybridinfer/backends/tpot41/ascend950/ds41_batch.py) |
 | `vllm-ascend / direct` | HybridInfer 推进单请求、分配页号和提交投机结果。每个 TP rank 执行 vLLM-Ascend 模型前向 | [ds41_single.py](../hybridinfer/models/ds41_single.py) → [rank.py](../hybridinfer/backends/vllm_ascend/ascend950/rank.py) → [steps.py](../hybridinfer/backends/vllm_ascend/ascend950/steps.py) |
 | `vllm-ascend / engine` | 独立控制进程创建完整 vLLM V1，引擎管理 worker、调度、缓存和输出。用于直调精度对照 | [engine.py](../hybridinfer/backends/vllm_ascend/ascend950/engine.py) · [options.py](../hybridinfer/backends/vllm_ascend/ascend950/options.py) |
 
-完整模型共用 [DS41 的前缀长度、T6、校验及摘要规则](../hybridinfer/models/ds41.py)。各模式的图与 KV 结构不同，前缀句柄、页号和图对象仅能在产生它们的 worker 内使用。`core/engine.py`、`scheduler.py`、`cache.py` 和 `snapshot.py` 组成轻量参考路径，用于连续调度和热重启回归。它的快照不能恢复八卡 DS41 的设备状态。
+完整模型共用 [DS41 的前缀长度、T6、校验及摘要规则](../hybridinfer/models/ds41.py)。各模式的图与 KV 结构不同，前缀句柄、页号和图对象仅能在产生它们的 worker 内使用。`backends/cpu/engine.py` 与 `core/` 下的 `scheduler.py`、`cache.py` 和 `snapshot.py` 组成轻量参考路径。`core/engine.py` 保留兼容导入，用于连续调度和热重启回归。它的快照不能恢复八卡 DS41 的设备状态。
 
 ## 从瓶颈定位到源码
 

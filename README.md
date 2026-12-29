@@ -1,11 +1,12 @@
 # HybridInfer
 
-HybridInfer 为 DeepSeek-V4.1-Flash-1017 提供两个推理后端。`backend` 选执行框架，`hardware` 选硬件实现，`mode` 决定本次启动使用的执行方式。目前两者均支持 `ascend950`。模型测试和性能迭代可配合 [HybridRSI](https://github.com/HiC4Sh1e/HybridRSI) 运行。
+HybridInfer 为 DeepSeek-V4.1-Flash-1017 提供两个推理后端。`backend` 选执行框架，`hardware` 选硬件实现，`mode` 决定本次启动使用的执行方式。两者均支持 `ascend950`。没有加速卡时，可使用[纯 CPU 后端与 TPOT41 性能仿真](docs/CPU.md)验证调度和缓存，预估部分优化的收益。模型测试和性能迭代可配合 [HybridRSI](https://github.com/HiC4Sh1e/HybridRSI) 运行。
 
 **[仓库目录与调用关系](docs/STRUCTURE.md) · [配置、构建和回退](docs/BACKENDS.md) · [实验与数据](benchmarks/README.md) · [演进记录](EVOLUTION.md)**
 
 | 后端 | 模式 | 适用场景 | 从哪里读实现 |
 |---|---|---|---|
+| `cpu` | `local` | 小模型真实推理、分块预填、连续调度和热重启。另提供独立的 TP8 计时仿真 | [CPU 后端](hybridinfer/backends/cpu/) · [校准与误差](docs/CPU.md) |
 | `tpot41` | `single`，默认 | 单请求，TP8 四核双图，T6 投机解码 | [单请求适配](hybridinfer/backends/tpot41/ascend950/single.py) · [四核优化分支](https://github.com/HiC4Sh1e/tpot41/tree/release/hybridinfer-4op) |
 | `tpot41` | `batch` | HybridInfer 管理页池、分块预填和 B1/B2/B4/B8 解码 | [多批执行](hybridinfer/backends/tpot41/ascend950/ds41_runtime.py) · [批量算子分支](https://github.com/HiC4Sh1e/tpot41/tree/release/hybridinfer-batch) |
 | `vllm-ascend` | `direct`，默认 | HybridInfer 管理单请求进度和 KV 页，直接调用模型执行器 | [每卡执行器](hybridinfer/backends/vllm_ascend/ascend950/rank.py) · [直调指南](docs/VLLM-ASCEND-MODEL.md) |
@@ -22,7 +23,7 @@ python tools/check_tpot41.py single
 python tools/check_tpot41.py batch
 ```
 
-检查脚本在两个独立进程内核对提交和 Python 加载位置，无需权重和 NPU。已有检出在更新主仓后重新执行 `git submodule update --init`。仅运行 CPU 示例或 vLLM-Ascend 时可以跳过两个 TPOT41 子模块。八卡运行需另行编译对应分支和准备权重，见[后端指南](docs/BACKENDS.md)。
+检查脚本在两个独立进程内核对提交和 Python 加载位置，无需权重和 NPU。已有检出在更新主仓后重新执行 `git submodule update --init`。仅运行 CPU 后端或 vLLM-Ascend 时可以跳过两个 TPOT41 子模块。八卡运行需另行编译对应分支和准备权重，见[后端指南](docs/BACKENDS.md)。
 
 ## 默认性能策略
 
@@ -32,7 +33,16 @@ python tools/check_tpot41.py batch
 
 TPOT 按首 token 后的输出 token 数计算。ITL 按首 token 后的实际解码轮数计算。投机解码一轮可交付多枚 token。历史实验沿用采集时的参数，原始输出与配置标签保持不变。
 
-## 本地示例
+## 纯 CPU 后端
+
+在仓库根目录安装项目后，可用 `bench` 在 CPU 上实际生成 token，用 `simulate` 根据历史八卡记录估计 256K 输入、1K 输出的耗时。
+
+```bash
+python -m hybridinfer.bench --lengths 6K --batches 1,2,4,8 --reps 1 --output results/cpu.json
+python -m hybridinfer.backends.cpu.simulate --lengths 256K --output results/tp8-estimate.json
+```
+
+[上手指南](docs/CPU.md)包含多批调用、按层修改成本、接受轨迹回放、32K 长输出与独立验证。
 
 以下使用随机权重的小型滑窗 Transformer，供 CPU 调度、缓存和热重启验证。其结果不能用于推断完整模型精度或八卡延迟。
 
@@ -47,9 +57,9 @@ python -m hybridinfer.bench --lengths 6K --batches 1,2,4,8 --output results/smok
 ```
 
 ```python
-from hybridinfer import Engine, EngineConfig, ContinuousBatcher
+from hybridinfer import create, ContinuousBatcher
 
-engine = Engine(EngineConfig(max_batch_size=2))
+engine = create(dict(model="local", backend="cpu", max_batch_size=2))
 try:
     engine.prime([1, 2, 3])
     queue = ContinuousBatcher(engine)

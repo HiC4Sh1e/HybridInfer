@@ -1,6 +1,6 @@
 # 后端配置、构建和回退
 
-[仓库目录与执行结构](STRUCTURE.md)列出各模块的职责和原生算子链接。以下命令从 HybridInfer 根目录执行。完整模型使用 DeepSeek-V4.1-Flash-1017 和 Ascend 950DT 八卡。`hardware` 默认为 `ascend950`。当前不提供其他硬件的 DS41 实现。
+[仓库目录与执行结构](STRUCTURE.md)列出各模块的职责和原生算子链接。以下命令从 HybridInfer 根目录执行。完整模型使用 DeepSeek-V4.1-Flash-1017 和 Ascend 950DT 八卡。`model="ds41"` 目前仅支持 `hardware="ascend950"`。[本地模型](CPU.md)使用 `model="local", backend="cpu"`，硬件默认为 `cpu`。两者没有自动回退。
 
 ## 1. 选择执行方式
 
@@ -13,6 +13,7 @@ for model, backend in available_backends():
 
 | `backend` | `mode` | 启动进程 | 输入和缓存 |
 |---|---|---|---|
+| `cpu` | `local` | 单个 CPU 进程，无分布式依赖 | 一维或分槽二维 token 列表，滑窗 KV、前缀复用、分块调度与恢复。见 [CPU.md](CPU.md) |
 | `tpot41` | `single` | 调用者预先初始化八个 HCCL rank | 一维 token 列表。TPOT41 管理连续缓存和双图，默认 526848 个物理位置 |
 | `tpot41` | `batch` | 同上 | 一维或分槽二维 token 列表，也可使用同槽 `prefix_ids` 和 `suffix_ids`。默认 8 槽、1M 虚拟位置、16 MiB 页 |
 | `vllm-ascend` | `direct` | 调用者初始化八个 TP rank 与 vLLM 配置 | 一条请求，HybridInfer 维护页号和提交游标，支持逐 token 和可选 DSpark |
@@ -20,7 +21,7 @@ for model, backend in available_backends():
 
 未传 `mode` 时，`tpot41` 选择 `single`。传入 `batch_sizes`、`max_slots`、`kv_mode`、`prefill_graph` 等多批配置会选择 `batch`，即便只捕获 B1。显式 `single` 加多批配置会报错。`vllm-ascend` 默认选择 `direct`。显式指定模式便于保持对照条件不变。后端在启动时选定，不在请求之间切换。
 
-旧配置 `ascend950` 对应 `tpot41 / batch`，`vllm_ascend_model` 对应 `vllm-ascend / direct`，`vllm_ascend` 对应 `vllm-ascend / engine`。旧名称只做输入兼容。归档脚本的 `tp8`、`ascend950`、`direct` 等参数是实验组名。`model="local", backend="torch"` 仍是独立的 CPU 示例，不列入完整模型后端。
+旧配置 `ascend950` 对应 `tpot41 / batch`，`vllm_ascend_model` 对应 `vllm-ascend / direct`，`vllm_ascend` 对应 `vllm-ascend / engine`。旧名称只做输入兼容。归档脚本的 `tp8`、`ascend950`、`direct` 等参数是实验组名。`model="local", backend="torch"` 和 `hybridinfer.adapter:create` 保留旧单请求协议。新代码可使用 `create(dict(model="local", backend="cpu"))` 获得批量输入和 CPU 实测统计。
 
 ## 2. 找到 TPOT41 源码
 

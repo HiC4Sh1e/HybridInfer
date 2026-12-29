@@ -1,5 +1,11 @@
 # HybridInfer 演进记录
 
+## 2026-12-29 · 纯 CPU 后端与 TPOT41 离线计时
+
+旧本地执行引擎迁入 [backends/cpu](hybridinfer/backends/cpu/)，由 `model="local", backend="cpu"` 选择。保留旧的 Engine 和 HybridRSI 单请求入口，增加不等长批量输入、逐槽命中与 CPU 实测统计。分块预填、连续调度、前缀页写时复制和快照恢复继续沿用共享模块。[55 组迁移核对](benchmarks/data/cpu-backend.json)覆盖 214,016 个输出 token，全部与独立参考一致。
+
+[TPOT41 计时仿真](docs/CPU.md)使用归档的八卡实测值，分开处理新单请求计划、历史四核与五核和多批逐层成本。显式给定接受轨迹，模拟每轮交付、双槽预提交和末槽完成。独立启动的单请求 1K 输出 TPOT 平均绝对百分比误差为 0.15%。[32K 输出四组留出对照](benchmarks/data/cpu-simulation.json)中，历史多批原图与优化图分别为 0.81% 和 0.56%。本次只运行 CPU，不改变八卡默认策略。新算子的正确性与真实性能仍需设备实测。
+
 ## 2026-12-29 · TPOT41 合入五个主干提交并重测单请求
 
 `third_party/tpot41` 指向 [94dc242](https://github.com/HiC4Sh1e/tpot41/commit/94dc242ac744428c818ac24dd41c82f1792c2fbc)，主干为 `fa1531f`。保留原生两行、首层查表与 FP32 mHC。每卡只为自己的两行 Gather，128K 起启用。3/3/2 组内历史分片没有额外收益，改为手动启用。多批页池与 vLLM-Ascend 不变。

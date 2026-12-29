@@ -1,7 +1,7 @@
 """Run after installing HybridInfer. This checks scheduling, not model quality."""
 import torch
 
-from hybridinfer import ContinuousBatcher, Engine, EngineConfig
+from hybridinfer import ContinuousBatcher, Engine, EngineConfig, create
 from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT, output_length
 
 
@@ -18,6 +18,7 @@ def check(engine, reference, length, suffix=257, steps=MIN_OUTPUT):
             raise AssertionError("missing reference prefix")
         expected.append(reference.decode(steps)[0])
         reference.reset()
+    rows = []
     for batch in (1, 2, 4, 8):
         queue = ContinuousBatcher(engine, chunked_prefill=True)
         outputs = [[] for _ in range(batch)]
@@ -40,18 +41,25 @@ def check(engine, reference, length, suffix=257, steps=MIN_OUTPUT):
                 row.append(event.token_id)
         if last - start != suffix * batch or peak != batch or outputs != expected[:batch]:
             raise AssertionError(f"incorrect results for {length=} {batch=}")
-        print(f"{length},{hit},{batch},{ticks},{peak},{steps * batch}")
+        rows.append(dict(length=length, hits=hit, batch=batch, ticks=ticks,
+                         peak_rows=peak, checked_tokens=steps * batch))
+    return rows
+
+
+def matrix():
+    engine = create(dict(model="local", backend="cpu", prefill_chunk=128, packed_decode=True))
+    # The independent blocking reference fits all 257 uncached tokens in one call.
+    reference = Engine(EngineConfig(prefill_chunk=1024, max_batch_size=1))
+    try:
+        for k in (6, 16, 64, 128, 256, 512):
+            yield from check(engine, reference, k * 1024)
+    finally:
+        engine.close()
+        reference.close()
 
 
 if __name__ == "__main__":
     torch.set_num_threads(1)
-    engine = Engine(EngineConfig(prefill_chunk=128), packed_decode=True)
-    # The independent blocking reference fits all 257 uncached tokens in one call.
-    reference = Engine(EngineConfig(prefill_chunk=1024, max_batch_size=1))
-    try:
-        print("length,hits,batch,ticks,peak_rows,checked_tokens")
-        for k in (6, 16, 64, 128, 256, 512):
-            check(engine, reference, k * 1024)
-    finally:
-        engine.close()
-        reference.close()
+    print("length,hits,batch,ticks,peak_rows,checked_tokens")
+    for row in matrix():
+        print(*row.values(), sep=",")

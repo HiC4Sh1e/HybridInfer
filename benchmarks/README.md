@@ -20,6 +20,8 @@
 
 ### CPU 覆盖验证
 
+[纯 CPU 后端与 TPOT41 仿真](../docs/CPU.md)介绍了两条复现路径。`python -m benchmarks.cpu_frontend` 校验 CPU 调度和真实输出，传 `--agentx cases.json` 包含不等长组。`python -m benchmarks.cpu_validate` 使用归档的独立运行、未参与拟合的长度和 32K 输出核对时间估计。[迁移核对](data/cpu-backend.json) · [仿真与实测对照](data/cpu-simulation.json)。
+
 [复核记录](data/cpu-1k.json)包含 55 个组合，共核对 214016 个输出，均与独立参考一致。使用 CPU LocalDecoder，仅验收调度、长度、缓存命中和统计逻辑。前三组均预热一次、正式测量一次。分块预填逐请求比对，未做性能测量。
 
 | 输入 | 批量 | 组合数 | 正式核对 token 数 | 最低批加权命中率 |

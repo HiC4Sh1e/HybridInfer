@@ -1,0 +1,36 @@
+{
+  "backend": "local/cpu",
+  "model": "LocalDecoder",
+  "torch": "2.6.0+cpu",
+  "source": "cpu-1k.json",
+  "output_tokens": 1024,
+  "compared_to_reference": true,
+  "skipped": [],
+  "cases": {
+    "repeat": {
+      "groups": 24,
+      "output_digest": "5a292cfbcdf8025826dffe44c7db121e8a4c1d3857280dcf64ceaeb170e05d89",
+      "checked_tokens": 92160,
+      "min_batch_hit_rate": 0.9600009918212891
+    },
+    "chinese": {
+      "groups": 4,
+      "output_digest": "afa98ba9b457a7fd807e84646e57fe7a322b2fb29d04ba62abf044a0c3848b79",
+      "checked_tokens": 15360,
+      "min_batch_hit_rate": 0.9722222222222222
+    },
+    "agentx": {
+      "groups": 3,
+      "output_digest": "de9cab925e002fca7f23b1890d58141c1a2e2fc78dc3113bfe0265afa2c023d3",
+      "checked_tokens": 14336,
+      "min_batch_hit_rate": 0.965598123534011
+    },
+    "chunked": {
+      "groups": 24,
+      "checked_tokens": 92160,
+      "min_batch_hit_rate": 0.9581705729166666
+    }
+  },
+  "groups": 55,
+  "checked_tokens": 214016
+}

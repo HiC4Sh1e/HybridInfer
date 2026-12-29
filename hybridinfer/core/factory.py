@@ -14,6 +14,7 @@ Factory = Callable[[dict], Worker]
 
 # A fixed registry keeps imports lazy. Hardware is scoped to a backend.
 _MODULES = {
+    ("local", "cpu"): {"cpu": "hybridinfer.backends.cpu"},
     ("ds41", "tpot41"): {"ascend950": "hybridinfer.backends.tpot41.ascend950"},
     ("ds41", "vllm-ascend"): {"ascend950": "hybridinfer.backends.vllm_ascend.ascend950"},
 }
@@ -25,7 +26,7 @@ _ALIASES = {
 
 
 def available_backends():
-    """Full-model routes only. The local torch example is separate."""
+    """Public routes. Legacy local/torch remains a compatibility alias."""
     return tuple(_MODULES)
 
 
@@ -55,7 +56,7 @@ def create(config: Mapping, *, extensions: Mapping[tuple[str, str], Factory] | N
                 raise ValueError("use device for the local torch example")
             module = "hybridinfer.adapter"
         else:
-            hardware = options.pop("hardware", "ascend950")
+            hardware = options.pop("hardware", "cpu" if key == ("local", "cpu") else "ascend950")
             if not isinstance(hardware, str) or hardware not in _MODULES[key]:
                 raise ValueError(f"unsupported hardware for {key}: {hardware}")
             module = _MODULES[key][hardware]

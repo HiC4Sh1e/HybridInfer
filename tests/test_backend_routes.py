@@ -16,8 +16,9 @@ from benchmarks.ds41_stock_1k import baseline_env, flags
 
 class Routes(TestCase):
     def test_public_names(self):
-        self.assertEqual(available_backends(), (("ds41", "tpot41"), ("ds41", "vllm-ascend")))
-        for model, backend in available_backends():
+        targets = (("ds41", "tpot41"), ("ds41", "vllm-ascend"))
+        self.assertEqual(available_backends(), (("local", "cpu"), *targets))
+        for model, backend in targets:
             self.assertEqual(available_hardware(model, backend), ("ascend950",))
             for option in (dict(hardware="cpu"), dict(hardware=""), dict(mode="unsupported")):
                 with self.subTest(backend=backend, option=option), self.assertRaises(ValueError):

@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import torch
 
-from . import Engine, EngineConfig, agentx
+from . import Engine, EngineConfig, agentx, create
 from .experiments.benchmark_lengths import MIN_OUTPUT, output_length
 
 LENGTHS = (6144, 16384, 65536, 131072, 262144, 524288)
@@ -219,7 +219,10 @@ def _measure(engine, prompts, hits, expected, output_lengths, a):
 
 def run(a):
     config = EngineConfig(device=a.device, dtype=a.dtype, prefill_chunk=a.prefill_chunk, seed=a.seed)
-    engine = Engine(config, packed_decode=a.packed)
+    if a.device in ("cpu", "cpu:0"):
+        engine = create(dict(model="local", backend="cpu", packed_decode=a.packed, **asdict(config)))
+    else:
+        engine = Engine(config, packed_decode=a.packed)
     prime_ms, results, samples = [], [], []
     try:
         if a.graph:
