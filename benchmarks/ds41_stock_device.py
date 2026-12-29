@@ -1,10 +1,10 @@
 """Capture an independent high-hit repeat on every vLLM worker after prefill."""
-from hybridinfer.benchmark_lengths import MIN_OUTPUT
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT
 from pathlib import Path
 from unittest.mock import patch
 
 from hybridinfer import create
-from hybridinfer.backends.vllm_ascend import engine
+from hybridinfer.backends.vllm_ascend.ascend950 import engine
 from hybridinfer.models.ds41 import digest
 
 if __package__:

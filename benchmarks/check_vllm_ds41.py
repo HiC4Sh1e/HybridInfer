@@ -49,7 +49,7 @@ def check(model_dir):
     engine.add_request.side_effect = reply
     engine.has_unfinished_requests.return_value = True
     with patch.object(LLMEngine, "from_engine_args", side_effect=build):
-        worker = create(dict(model="ds41", backend="vllm_ascend", model_dir=model_dir))
+        worker = create(dict(model="ds41", backend="vllm-ascend", mode="engine", model_dir=model_dir))
         try:
             result = worker.infer(dict(token_ids=[12, 24], max_new_tokens=5, ignore_eos=True))
             assert result["token_ids"] == [11, 22, 33, 44, 55]

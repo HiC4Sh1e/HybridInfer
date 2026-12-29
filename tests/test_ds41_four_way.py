@@ -98,7 +98,7 @@ class FourWay(unittest.TestCase):
         self.assertIsNone(round_timing([[1., 4]], spec, engine=True)["itl_ms"])
 
     def test_stock_is_the_output_reference_even_if_tp8_differs(self):
-        base = Path(__file__).resolve().parents[1]/"benchmarks"
+        base = Path(__file__).resolve().parents[1]/"benchmarks"/"data"
         engine = base/"ds41-stock-vllm.jsonl.gz"
         earlier = audit(engine, base/"ds41-rowfix.jsonl.gz")
         self.assertFalse(earlier["passed"])
@@ -164,7 +164,7 @@ class FourWay(unittest.TestCase):
         from benchmarks.ds41_four_way import compare
         from benchmarks.ds41_stock_parity import trace_report
 
-        base = Path(__file__).resolve().parents[1]/"benchmarks"
+        base = Path(__file__).resolve().parents[1]/"benchmarks"/"data"
 
         def log(key):
             return base/("ds41-"+key+".jsonl.gz")
@@ -190,7 +190,7 @@ class FourWay(unittest.TestCase):
 
     def test_recorded_original_engine_is_stable_across_starts_but_not_cache_resets(self):
         from benchmarks.ds41_stock_parity import stock_rechecks
-        base = Path(__file__).resolve().parents[1]/"benchmarks"
+        base = Path(__file__).resolve().parents[1]/"benchmarks"/"data"
         ref = []
         for name in ("stock-vllm", "stock-replay", "stock-repeat"):
             rows = read(base/f"ds41-{name}.jsonl.gz")
@@ -208,7 +208,7 @@ class FourWay(unittest.TestCase):
             self.assertEqual(sample["tokens"], digests[row["suffix"]])
 
     def test_compilation_and_full_prompt_are_independent_controls(self):
-        base = Path(__file__).resolve().parents[1]/"benchmarks"
+        base = Path(__file__).resolve().parents[1]/"benchmarks"/"data"
         samples = read(base/"ds41-compiled.prefills.jsonl.gz")
         self.assertEqual(len(samples), 8)
         self.assertTrue(all(x["cached_tokens"] == 7040 for x in samples))
@@ -254,7 +254,7 @@ class FourWay(unittest.TestCase):
         self.assertIsNone(request_row(result, 6144, "-", 0)["hit_rate"])
 
     def test_stock_engine_uses_verified_rounds_not_token_gaps(self):
-        rows = read(Path(__file__).resolve().parents[1]/"benchmarks/ds41-stock-vllm.jsonl.gz")
+        rows = read(Path(__file__).resolve().parents[1]/"benchmarks/data/ds41-stock-vllm.jsonl.gz")
         rows = [r for r in rows if r["event"] == "request" and r["length"] == 6144]
         r = metrics(rows, 5, 6144, rows[0]["output_digest"])
         self.assertAlmostEqual(r["itl_ms"], 4.12298, places=5)
@@ -264,7 +264,7 @@ class FourWay(unittest.TestCase):
         self.assertGreater(r["first_round_ms"], r["later_round_ms"])
 
     def test_verified_rounds_report_different_units(self):
-        rows = read(Path(__file__).resolve().parents[1]/"benchmarks/ds41-context.jsonl.gz")
+        rows = read(Path(__file__).resolve().parents[1]/"benchmarks/data/ds41-context.jsonl.gz")
         rows = [r for r in rows if r["event"] == "request" and r["length"] == 6144
                 and r["mode"] == "dspark_context_graph"]
         digest0 = rows[0]["output_digest"]

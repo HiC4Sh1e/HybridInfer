@@ -1,5 +1,5 @@
 """One clean cold request, two probes and resident same-layout ablations on HybridInfer Direct."""
-from hybridinfer.benchmark_lengths import MIN_OUTPUT
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT
 import argparse
 from contextlib import contextmanager
 import json
@@ -12,9 +12,9 @@ import torch
 import torch.distributed as dist
 
 from hybridinfer import create
-from hybridinfer.backends.vllm_ascend.options import engine_options
-from hybridinfer.backends.vllm_ascend.steps import StepGraphs
-from hybridinfer.backends.vllm_ascend.rank import RoundMetadata
+from hybridinfer.backends.vllm_ascend.ascend950.options import engine_options
+from hybridinfer.backends.vllm_ascend.ascend950.steps import StepGraphs
+from hybridinfer.backends.vllm_ascend.ascend950.rank import RoundMetadata
 from hybridinfer.models.ds41 import digest
 if __package__:
     from .ds41_compare import LENGTHS, barrier, device_trace
@@ -84,7 +84,7 @@ def run(args, cfg):
 
     barrier()
     start = perf_counter()
-    worker = create(dict(model="ds41", backend="vllm_ascend_model", vllm_config=cfg, kv_bytes=args.kv_gib << 30,
+    worker = create(dict(model="ds41", backend="vllm-ascend", mode="direct", vllm_config=cfg, kv_bytes=args.kv_gib << 30,
                          dspark=True, graphs=True, round_graph=True, inline_context=True, sharded_heads=True,
                          paired_engram=True, pinned_round=True, fused_round_io=True, compiled_prefill=True))
     try:

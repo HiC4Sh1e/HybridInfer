@@ -7,7 +7,7 @@ import torch
 import torch.distributed as dist
 
 from hybridinfer import create
-from hybridinfer.benchmark_lengths import MIN_OUTPUT, prefix_hashes
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT, prefix_hashes
 from hybridinfer.models.ds41 import BASE, digest
 if __package__:
     from .ds41_tpot41_pair import all_ok, alternate_suffixes, barrier, comparison_input, ranks
@@ -62,7 +62,7 @@ def run(args, setup):
                     else:
                         req.update(prefix_ids=handles, suffix_ids=suffix)
                     if mode == "snapshot_graph" and worker.cache.graphs is None:
-                        from hybridinfer.backends.ascend950.ds41_prefill_graph import PrefillGraphs
+                        from hybridinfer.backends.tpot41.ascend950.ds41_prefill_graph import PrefillGraphs
                         worker.cache.graphs = PrefillGraphs(e)
                     result = worker.infer(req, ignore_eos=True)
                     tokens = result["token_ids"]

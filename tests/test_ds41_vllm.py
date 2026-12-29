@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
 from hybridinfer import available_backends, create
-from hybridinfer.backends.vllm_ascend import compat, engine
+from hybridinfer.backends.vllm_ascend.ascend950 import compat, engine
 
 
 def packet(ids, *, rid="hybrid-0", reason=None, cache=None, spec=None):
@@ -38,7 +38,7 @@ class Controller(unittest.TestCase):
                          candidate_source_layer_id=20, num_nextn_predict_layers=3,
                          max_position_embeddings=1048576)
         self.save()
-        self.config = dict(model="ds41", backend="vllm_ascend", model_dir=temp.name)
+        self.config = dict(model="ds41", backend="vllm-ascend", mode="engine", model_dir=temp.name)
 
     def save(self):
         data = dict(architectures=["DeepseekV41ForCausalLM"], text_config=self.text,
@@ -83,7 +83,7 @@ class Controller(unittest.TestCase):
             self.launch(core()).infer(dict(request, cache_salt="disabled"))
 
     def test_profile_and_delivery(self):
-        self.assertIn(("ds41", "vllm_ascend"), available_backends())
+        self.assertIn(("ds41", "vllm-ascend"), available_backends())
         e = core()
         w = self.launch(e, enable_prefix_caching=True, prefill_chunk=2048)
         self.assertEqual(self.args.tensor_parallel_size, 8)

@@ -19,9 +19,9 @@ else:
 
 
 from hybridinfer.models.ds41 import digest
-from hybridinfer.benchmark_lengths import repeat_reference, MIN_OUTPUT
+from hybridinfer.experiments.benchmark_lengths import repeat_reference, MIN_OUTPUT
 
-ROOT = Path(__file__).parent
+ROOT = Path(__file__).parent / "data"
 LAYERS = (2, 8, 14, 20, 24, 28, 32, 36)
 
 

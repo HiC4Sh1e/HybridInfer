@@ -17,7 +17,7 @@
 
 | 名称 | 实际执行路径 |
 | --- | --- |
-| 历史原版、历史优化版 | 使用[上轮原版日志](ds41-four-stock.jsonl.gz)和[上轮优化版日志](ds41-four-optimized.jsonl.gz)。旧优化版按长度选择此前的短序列及长序列索引路径。两组数据均为留存记录，没有在本次窗口重跑 |
+| 历史原版、历史优化版 | 使用[上轮原版日志](data/ds41-four-stock.jsonl.gz)和[上轮优化版日志](data/ds41-four-optimized.jsonl.gz)。旧优化版按长度选择此前的短序列及长序列索引路径。两组数据均为留存记录，没有在本次窗口重跑 |
 | 默认配置 | [tpot41 主干 66e099a](https://github.com/HiC4Sh1e/tpot41/tree/66e099a4f36d3f59a108edb8943033993e4aaaf0) 的原始实现，关闭融合与 MX4Direct，单独检查 |
 | TPOT41-Stock，简写 S | 同一份未修改的主干代码，显式启用上游五核配置。独立构建、独立进程 |
 | 首版分摊 | [23b22b2](https://github.com/HiC4Sh1e/tpot41/tree/23b22b2ed3adb96be324d1c503f3a051c4ef32b9) 合并五核主干与原优化分支 `ace7c32`，将原来的两行打分和 Top-512 交换移入 40 层主干核 |
@@ -205,10 +205,10 @@ TPOT 单位为 ms/token。HybridRSI 针对八对结果做 2,000 次配对重采�
 
 | 分组 | 逐请求数据与设备采样 |
 | --- | --- |
-| 独立上游五核 | [请求](ds41-five-stock.jsonl.gz) · [设备](ds41-five-stock-device.json) |
-| 首版分摊 | [请求](ds41-five-initial.jsonl.gz) · [设备](ds41-five-initial-device.json) · [配对](ds41-pair-initial.jsonl.gz) · [顺序诊断](ds41-order-initial.jsonl.gz) |
-| 第二版分摊 | [请求](ds41-five-optimized.jsonl.gz) · [设备](ds41-five-optimized-device.json) · [配对](ds41-pair-optimized.jsonl.gz) · [顺序诊断](ds41-order-optimized.jsonl.gz) |
-| 未通过默认配置 | [被拒绝的预热](ds41-default-rejected.jsonl.gz) · [原生入口与前缀路径](ds41-default-audit.jsonl.gz) |
+| 独立上游五核 | [请求](data/ds41-five-stock.jsonl.gz) · [设备](data/ds41-five-stock-device.json) |
+| 首版分摊 | [请求](data/ds41-five-initial.jsonl.gz) · [设备](data/ds41-five-initial-device.json) · [配对](data/ds41-pair-initial.jsonl.gz) · [顺序诊断](data/ds41-order-initial.jsonl.gz) |
+| 第二版分摊 | [请求](data/ds41-five-optimized.jsonl.gz) · [设备](data/ds41-five-optimized-device.json) · [配对](data/ds41-pair-optimized.jsonl.gz) · [顺序诊断](data/ds41-order-optimized.jsonl.gz) |
+| 未通过默认配置 | [被拒绝的预热](data/ds41-default-rejected.jsonl.gz) · [原生入口与前缀路径](data/ds41-default-audit.jsonl.gz) |
 
 ## 复现方式
 
@@ -248,7 +248,7 @@ python3 benchmarks/ds41_tpot41_baseline.py "$MODEL" --tpot41 "$STOCK" \
 ```
 
 - `five` 同时设置目标与草稿 MX4Direct、三层草稿链、40 层主干、草稿尾与主干输入融合、验证与下一轮播种融合。初始化后逐项检查实际状态。`five_rows` 还要求独立行分摊库。裸启动日志中的 92 是固定字符串，核数由实际采样确认。
-- 在每张卡独占一个进程的 HybridInfer 启动器中，可调用 `create(dict(model="ds41", backend="ascend950", model_dir=MODEL, tpot41_profile="five_rows", prefill_graph=True))`。使用前需将对应 tpot41 放入 Python 导入路径、绑定设备并初始化八卡 HCCL 进程组。引擎初始化时固定权重和 KV 指针，原生图入口只允许单槽、连续 KV，不能叠加池化换页、多请求图和旧 V 系列计划。旧服务入口维持原配置。
+- 在每张卡独占一个进程的 HybridInfer 启动器中，可调用 `create(dict(model="ds41", backend="tpot41", mode="batch", model_dir=MODEL, tpot41_profile="five_rows", prefill_graph=True))`。使用前需将对应 tpot41 放入 Python 导入路径、绑定设备并初始化八卡 HCCL 进程组。引擎初始化时固定权重和 KV 指针，原生图入口只允许单槽、连续 KV，不能叠加池化换页、多请求图和旧 V 系列计划。旧服务入口维持原配置。
 - 若要复核首版，另建 `23b22b2` 工作树并重新构建。默认开关检查使用 `--tpot41-profile upstream`。任一轮未通过参考输出或命中量校验便停止该组计时，保留失败记录。
 - 同进程测试固定 [HybridRSI 7ed52c6](https://github.com/HiC4Sh1e/HybridRSI/tree/7ed52c6b61b5a710f62733946e20801b0d744833) 做离线配对统计，测试本身无需安装它。
 - 原始核事件需先对每卡的 `PROF_*` 目录运行 `msprof --export=on --output=<目录>`，再用 `python3 benchmarks/ds41_device.py "$OUT/rows"` 汇总。正式测时不启用 profiler，设备采样在正式请求结束后单独回放。
@@ -257,10 +257,10 @@ python3 benchmarks/ds41_tpot41_baseline.py "$MODEL" --tpot41 "$STOCK" \
 
 ```bash
 python3 -m benchmarks.ds41_tpot41_update --include-initial
-python3 -m benchmarks.ds41_tpot41_update --order benchmarks/ds41-order-optimized.jsonl.gz
-python3 -m benchmarks.ds41_tpot41_update --default-audit benchmarks/ds41-default-audit.jsonl.gz
+python3 -m benchmarks.ds41_tpot41_update --order benchmarks/data/ds41-order-optimized.jsonl.gz
+python3 -m benchmarks.ds41_tpot41_update --default-audit benchmarks/data/ds41-default-audit.jsonl.gz
 PYTHONPATH="../HybridRSI:$PYTHONPATH" python3 -m benchmarks.ds41_tpot41_update \
-  --paired benchmarks/ds41-pair-optimized.jsonl.gz
+  --paired benchmarks/data/ds41-pair-optimized.jsonl.gz
 ```
 
 [独立进程统计](ds41_tpot41_update.py)逐条检查图配置、输入、正式轮次、命中、交付包及草稿计数。[交替回放](ds41_tpot41_pair.py)使用同一套权重、预填、KV 地址及相同形状的输入，比较优化仓内两份 40 层动态库。[顺序复核](ds41_tpot41_order.py)只比较拥有相同游标、相同六枚输入的共同前段。[原生入口检查](ds41_tpot41_baseline.py)对照原生流式输出、新建前缀及快照恢复。

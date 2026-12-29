@@ -9,9 +9,9 @@ from time import perf_counter_ns as clock
 import torch
 import torch.distributed as dist
 
-from hybridinfer.backends.ascend950.ds41 import PrefixKV, model_identity, sync
-from hybridinfer.backends.ascend950.tpot41_profiles import options
-from hybridinfer.benchmark_lengths import MIN_OUTPUT, output_length, prefix_hashes, repeat_reference
+from hybridinfer.backends.tpot41.ascend950.ds41 import PrefixKV, model_identity, sync
+from hybridinfer.backends.tpot41.ascend950.tpot41_profiles import options
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT, output_length, prefix_hashes, repeat_reference
 from hybridinfer.core.timing import delivery_stats, round_timing
 from hybridinfer.models.ds41 import BASE, digest, validate
 if __package__:
@@ -32,6 +32,12 @@ def flags(profile):
                               "TPOT41_MOE_MX4_SHUP": str(int(four)),
                               "TPOT41_MOE_MX8_GATE": "0", "TPOT41_HEAD_MX4": str(int(four)),
                               "TPOT41_ACC_A5_OPS": "", "TPOT41_BACKEND": "bisheng"}
+
+
+def baseline_env(profile):
+    """Isolate historical local controls without changing their archived flags."""
+    return flags(profile) | {"TPOT41_INDEX_KEYS": "off", "TPOT41_INDEX_HISTORY": "off",
+                             "TPOT41_INDEX_PREFILL": "0"}
 
 
 def check_graph(e, profile):
@@ -250,7 +256,7 @@ def main():
     if args.output.exists():
         p.error("choose an unused output file")
     sys.path.insert(0, str(args.tpot41))
-    os.environ.update(flags(args.profile))
+    os.environ.update(baseline_env(args.profile))
     if "LOCAL_RANK" not in os.environ:
         from start import _discover_runtime_env
         os.execve(sys.executable, [sys.executable, "-m", "torch.distributed.run",

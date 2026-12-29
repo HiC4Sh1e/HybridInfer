@@ -5,10 +5,10 @@ import unittest
 import numpy as np
 import torch
 
-from hybridinfer.ds41_graph_check import _aligned
-from hybridinfer.ds41_timeline import summarize, workloads
-from hybridinfer.ds41_timeline_report import audit, request_metrics
-from hybridinfer.ds41_runtime import controls
+from hybridinfer.experiments.ds41_graph_check import _aligned
+from hybridinfer.experiments.ds41_timeline import summarize, workloads
+from hybridinfer.experiments.ds41_timeline_report import audit, request_metrics
+from hybridinfer.backends.tpot41.ascend950.ds41_runtime import controls
 
 
 def run_fixture():

@@ -4,7 +4,7 @@ import argparse
 import json
 from statistics import stdev
 
-from hybridinfer.benchmark_lengths import measured_length, repeat_reference
+from hybridinfer.experiments.benchmark_lengths import measured_length, repeat_reference
 from hybridinfer.models.ds41 import digest
 
 if __package__:
@@ -13,7 +13,7 @@ else:
     from ds41_four_way import LENGTHS, count_spec, metrics, read
 
 
-ROOT = Path(__file__).parent
+ROOT = Path(__file__).parent / "data"
 CASES = {
     "old_stock": ("four-stock", "tp8", None),
     "old_optimized": ("four-optimized", "ascend950", None),
@@ -152,7 +152,7 @@ def paired_report(records, reference):
     gold = {r["length"]: r["output_digest"] for r in select(reference, "request")}
     if 524288 in lengths:
         # The first slot-zero reference is the repeated input used by comparison_input.
-        gold[524288] = next(row["output_digest"] for event in read(ROOT / "ds41-timeline.jsonl.gz")
+        gold[524288] = next(row["output_digest"] for event in read(ROOT.parent / "ds41-timeline.jsonl.gz")
                             if event.get("phase") == "reference" and event["plan"] == "tp8"
                             for row in event["rows"] if row["length"] == 524288 and row["slot"] == 0)
     if tokens != 64:
@@ -315,6 +315,6 @@ if __name__ == "__main__":
         result = paired_report(read(args.paired), read(ROOT/"ds41-four-stock.jsonl.gz"))
     else:
         if args.include_default and not (ROOT/"ds41-five-default.jsonl.gz").exists():
-            parser.error("no completed default benchmark, use --default-audit benchmarks/ds41-default-audit.jsonl.gz")
+            parser.error("no completed default benchmark, use --default-audit benchmarks/data/ds41-default-audit.jsonl.gz")
         result = compare(include_default=args.include_default, include_initial=args.include_initial)
     print(json.dumps(result, indent=2, allow_nan=False))

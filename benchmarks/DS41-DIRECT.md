@@ -68,10 +68,10 @@
 
 6K 和 16K 的差异不足 0.5%，512K 降幅达 10.47%。512K 上的 TTFT 略升，整请求吞吐收益小于解码阶段。两边每轮原始接受 5/5，64 枚输出由首枚加 11 次交付组成，最后一次按上限截断。交付间隔中位数均为零。512K 每轮平均交付间隔由约 6.21 ms 降到 5.56 ms，说明差异来自相同轮数下的执行时间，单靠这些数据无法归因到某个内核。
 
-[原始记录](ds41-direct.jsonl.gz)包含预热、正式请求、逐包相对时间、每轮接受数和内存统计。设备占用列为请求结束时各卡最大值，分配器观测峰值另存原始记录。复核命令如下。
+[原始记录](data/ds41-direct.jsonl.gz)包含预热、正式请求、逐包相对时间、每轮接受数和内存统计。设备占用列为请求结束时各卡最大值，分配器观测峰值另存原始记录。复核命令如下。
 
 ```bash
-python benchmarks/ds41_compare_report.py benchmarks/ds41-direct.jsonl.gz
+python benchmarks/ds41_compare_report.py benchmarks/data/ds41-direct.jsonl.gz
 ```
 
 ## 直调路径的首次设备结果
@@ -84,9 +84,9 @@ python benchmarks/ds41_compare_report.py benchmarks/ds41-direct.jsonl.gz
 | ascend950 | 174.28 | 0.719 | 4.07 | 1,391.23 | 72.01 |
 | 直调贪心 | 200.03 | 157.375 | 161.32 | 6.35 | 86.47 |
 
-这是[初始贪心记录](ds41-direct-greedy-pilot.jsonl.gz)。直调贪心每生成一枚 token 都重新构造前向上下文，逐层提交计算，回读完整一步的结果。原生路径用一张投机图反复提交，同时每轮交付多枚 token。这个跨路径差异同时包含调度、算子、图和算法差异，无法单独估算任何一项的收益。
+这是[初始贪心记录](data/ds41-direct-greedy-pilot.jsonl.gz)。直调贪心每生成一枚 token 都重新构造前向上下文，逐层提交计算，回读完整一步的结果。原生路径用一张投机图反复提交，同时每轮交付多枚 token。这个跨路径差异同时包含调度、算子、图和算法差异，无法单独估算任何一项的收益。
 
-同一进程随后进入投机预热，C2 重索引编译时向 67 参数的入口传入 68 项。该失败没有计入任何投机指标。[扩展算子补丁](../patches/dsv41-kernels-c2.patch)将 C2 参数限定到对应的 11 项，保留 C1 专用 Gather 工作区，并补全加载器的 `ui32` 类型。无设备环境复现了原始绑定错误，修复后读取 156 个 AscendC 签名并检查了 26 组编译参数。
+同一进程随后进入投机预热，C2 重索引编译时向 67 参数的入口传入 68 项。该失败没有计入任何投机指标。[扩展算子补丁](../tools/vllm_ascend/ascend950/dsv41-kernels-c2.patch)将 C2 参数限定到对应的 11 项，保留 C1 专用 Gather 工作区，并补全加载器的 `ui32` 类型。无设备环境复现了原始绑定错误，修复后读取 156 个 AscendC 签名并检查了 26 组编译参数。
 
 ## 6K 三层投机与回退验证
 
@@ -102,11 +102,11 @@ python benchmarks/ds41_compare_report.py benchmarks/ds41-direct.jsonl.gz
 
 另做一轮非计时的回退检查。真实草稿前向后按贪心参照逐轮构造接受数 0、1、2、3、4、5，各循环三次。检查 18 轮验证起点、接受数、实际提交数和 64 枚最终 token。全部通过。这个测试只验证回退处理，不能用于估计自然接受率。
 
-可在直调命令中使用 `--lengths 6144 --kv-gib 4 --dspark --graphs --check-rollback` 复测。[完整记录](ds41-direct.jsonl.gz)包括两组原生基线、此次 6K 直调和受控回退，早期贪心探针单列。
+可在直调命令中使用 `--lengths 6144 --kv-gib 4 --dspark --graphs --check-rollback` 复测。[完整记录](data/ds41-direct.jsonl.gz)包括两组原生基线、此次 6K 直调和受控回退，早期贪心探针单列。
 
 ## HybridRSI 第一次整轮图筛选
 
-沿用上述 4 GiB 池、用户输入和 64 枚输出。HybridRSI `6fe4dfd` 的 `campaign.plan` 以既有记录的校验值为依据，将输出头的微小变化列入方差复核。实验假设是把每轮的主干前向和两次选词合并后，能减少 Python 逐层提交与候选回读。A 为已启用输出头图的 DSpark。B 再启用 [整轮图](../hybridinfer/backends/vllm_ascend/steps.py)。固定同一 worker、同一组页表和相同编译工件，各预热一次，正式顺序 AB、BA、AB、BA、AB。
+沿用上述 4 GiB 池、用户输入和 64 枚输出。HybridRSI `6fe4dfd` 的 `campaign.plan` 以既有记录的校验值为依据，将输出头的微小变化列入方差复核。实验假设是把每轮的主干前向和两次选词合并后，能减少 Python 逐层提交与候选回读。A 为已启用输出头图的 DSpark。B 再启用 [整轮图](../hybridinfer/backends/vllm_ascend/ascend950/steps.py)。固定同一 worker、同一组页表和相同编译工件，各预热一次，正式顺序 AB、BA、AB、BA、AB。
 
 | 长度 | 实现 | TTFT ms | TPOT ms | 交付间隔 P95 ms | 平均包间隔 ms | 解码 / 整请求 token/s | 结束时最大设备占用 GiB |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -121,9 +121,9 @@ python benchmarks/ds41_compare_report.py benchmarks/ds41-direct.jsonl.gz
 - 模型就绪 89.14 秒，6K 和 16K 固定前缀分别用时 38.93 和 2.04 秒。6K 两组预热请求分别用时 42.50 和 0.49 秒。第二组复用了已编译算子。6K 的 A 组第一条正式 TTFT 为 602.22 ms，其余四条为 205.63 到 223.97 ms，均保留。该轮不能证明 TTFT 改善。两组使用同一常驻进程，内存包含双方的图。
 - 首轮在目标捕获时提前走到中间层尾部折叠，要求未预热的 `_compile_tail_post`。把条件限定在实际末层后，第二轮又在 Engram 收尾等待图外事件失败。图内同步查询省去对预填辅助流的等待后通过。两次失败均未计入性能。此轮只计整轮图与对照，尚不能分离草稿图、验证图、减少回读各自的贡献。
 
-[原始配对记录](ds41-round-pilot.jsonl.gz)包含预热、正式请求和受控回退。复测命令和依赖补丁见[主干图说明](../docs/VLLM-ASCEND-MODEL.md)。
+[原始配对记录](data/ds41-round-pilot.jsonl.gz)包含预热、正式请求和受控回退。复测命令和依赖补丁见[主干图说明](../docs/VLLM-ASCEND-MODEL.md)。
 
 ```bash
 PYTHONPATH="../HybridRSI:$PYTHONPATH" python -m benchmarks.ds41_step_screen \
-    benchmarks/ds41-round-pilot.jsonl.gz --lengths 6144 16384
+    benchmarks/data/ds41-round-pilot.jsonl.gz --lengths 6144 16384
 ```

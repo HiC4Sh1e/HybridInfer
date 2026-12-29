@@ -13,7 +13,7 @@ from uuid import uuid4
 import torch
 
 from . import Engine, EngineConfig, agentx
-from .benchmark_lengths import MIN_OUTPUT, output_length
+from .experiments.benchmark_lengths import MIN_OUTPUT, output_length
 
 LENGTHS = (6144, 16384, 65536, 131072, 262144, 524288)
 HEAD = b"Continue the repeated sequence exactly. Print 2000 more repetitions, without explanation: "
@@ -223,7 +223,7 @@ def run(a):
     prime_ms, results, samples = [], [], []
     try:
         if a.graph:
-            from .ascend_graph import enable_graph
+            from .hardware.ascend950 import enable_graph
             enable_graph(engine)
         for length in sorted(a.lengths or (None,)):
             prompts, hits, out = _inputs(a, length)

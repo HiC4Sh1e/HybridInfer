@@ -6,7 +6,7 @@ from math import isclose
 from pathlib import Path
 
 import numpy as np
-from hybridinfer.benchmark_lengths import repeat_reference
+from hybridinfer.experiments.benchmark_lengths import repeat_reference
 from hybridinfer.models.ds41 import digest
 
 if __package__:

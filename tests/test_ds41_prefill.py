@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 import torch
 
-from hybridinfer.ds41 import BASE, PrefixKV
-from hybridinfer.ds41_prefill import (
+from hybridinfer.backends.tpot41.ascend950.ds41 import BASE, PrefixKV
+from hybridinfer.backends.tpot41.ascend950.ds41_prefill import (
     _PrefillMoE, _attention, _pad, _selected, can_prefill, prefill_batch,
 )
 
@@ -112,7 +112,7 @@ class TestPrefill(unittest.TestCase):
             self.assertEqual(cache.engine.model.position, cache.pos)
 
     # Exercise the retired layout in CPU fixtures only.
-    @patch("hybridinfer.ds41_prefill._MAX_PREFILL_BATCH", 8)
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41_prefill._MAX_PREFILL_BATCH", 8)
     def test_admission_before_mutation(self):
         lanes, cache, prompts = make_batch(2)
         self.assertTrue(can_prefill(lanes, cache, prompts))
@@ -155,7 +155,7 @@ class TestPrefill(unittest.TestCase):
         self.assertEqual(rows.flatten().tolist(), [12, 10, 11, 12, 22, 20, 21, 22])
         self.assertTrue(torch.equal(invalid, (picks < 0).expand(2, -1, -1)))
 
-    @patch("hybridinfer.ds41_prefill.dist.all_reduce", lambda x: None)
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41_prefill.dist.all_reduce", lambda x: None)
     def test_attention_gathers_once_and_updates_private_windows(self):
         eye = torch.eye(8)
         picks = torch.tensor([[[0, -1], [0, 1]]])
@@ -203,9 +203,9 @@ class TestPrefill(unittest.TestCase):
             self.assertTrue(torch.equal(second.ring, x[j:j+1] + 2))
             self.assertEqual((second.next_pos, second.batch), (1030, 1))
 
-    @patch("hybridinfer.ds41_prefill._MAX_PREFILL_BATCH", 8)
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41_prefill._MAX_PREFILL_BATCH", 8)
     @patch.dict(sys.modules, {"engine.backbone": NS(lookup_engrams_prefill=lambda *args: [])})
-    @patch("hybridinfer.ds41_prefill.dist.all_gather_into_tensor",
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41_prefill.dist.all_gather_into_tensor",
            lambda dst, src: dst.copy_(src.repeat(8, 1)))
     def test_slot_boundaries_and_reuse(self):
         lanes, cache, prompts = make_batch(4)
@@ -219,7 +219,7 @@ class TestPrefill(unittest.TestCase):
             return x, selected
 
         for resident in (False, True):
-            with patch("hybridinfer.ds41_prefill._attention", side_effect=attention) as calls:
+            with patch("hybridinfer.backends.tpot41.ascend950.ds41_prefill._attention", side_effect=attention) as calls:
                 anchors, hits = prefill_batch(lanes, cache, prompts, prefix_resident=resident, strict=False)
             self.assertEqual(calls.call_count, 40)
             self.assertEqual(hits, [4] * 4)

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from hybridinfer.backends.ascend950 import tpot41_profiles as tp
+from hybridinfer.backends.tpot41.ascend950 import tpot41_profiles as tp
 
 
 def engine(profile):

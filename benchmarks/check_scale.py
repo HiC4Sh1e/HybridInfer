@@ -10,12 +10,13 @@ from math import isclose
 from check_page_replays import LENGTHS, MIXED, SCENES, metrics, require, screen, p95
 from hybridrsi.latency import delivery_metrics
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent / "data"
 ARMS = ("stock", "tuned")
 
 
 def events(name):
-    with gzip.open(ROOT / ("ds41-"+name+".jsonl.gz"),"rt",encoding="utf-8") as f:
+    source = ROOT.parent if name == "timeline" else ROOT
+    with gzip.open(source / ("ds41-"+name+".jsonl.gz"),"rt",encoding="utf-8") as f:
         return [json.loads(line) for line in f]
 
 

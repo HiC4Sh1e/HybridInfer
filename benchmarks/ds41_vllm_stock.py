@@ -1,5 +1,5 @@
 """One vLLM V1 controller, normal multiprocess model runner, scheduler and APC."""
-from hybridinfer.benchmark_lengths import MIN_OUTPUT
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT
 import argparse
 import json
 from pathlib import Path
@@ -37,7 +37,7 @@ def run(args):
         raise ValueError("need a fresh output, distinct lengths and positive repeats")
     samples = {n: comparison_input(args.model_dir, args.tpot41, n) for n in args.lengths}
     capacity = max(16384, max(args.lengths)+BASE+MIN_OUTPUT+16, args.capacity or 0)
-    config = dict(model="ds41", backend="vllm_ascend", model_dir=str(args.model_dir),
+    config = dict(model="ds41", backend="vllm-ascend", mode="engine", model_dir=str(args.model_dir),
                   max_seq_len=capacity, prefill_chunk=args.chunk, enable_prefix_caching=not args.no_apc,
                   gpu_memory_utilization=args.memory, trust_remote_code=args.trust_remote_code)
     start = perf_counter()

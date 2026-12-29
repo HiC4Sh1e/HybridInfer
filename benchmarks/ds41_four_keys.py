@@ -10,10 +10,11 @@ import numpy as np
 import torch
 import torch.distributed as dist
 
+from ds41_stock_1k import baseline_env
 from ds41_stock_1k import (BASE, MIN_OUTPUT, VERSIONS, PrefixKV, capture, check_graph, comparison_input,
                            digest, flags, model_identity, repeat_reference, request, sync, validate,
                            alternate_suffixes, packet_cursor)
-from hybridinfer.backends.ascend950.ds41 import _restore_rings, _ring_state
+from hybridinfer.backends.tpot41.ascend950.ds41 import _restore_rings, _ring_state
 
 LAYERS=(2,8,14,20,24,28,32,36)
 LENGTHS=(6144,16384,65536,131072,262144,524288)
@@ -498,7 +499,7 @@ if __name__=="__main__":
         or args.gate<65536 or args.gate>262144+BASE or args.repeats<4):
         p.error("use a new log, a valid pilot gate, capacity and >=4 pairs")
     sys.path.insert(0,str(args.tpot41))
-    os.environ.update(flags("four"))
+    os.environ.update(baseline_env("four"))
     os.environ["TPOT41_FUSE_TARGET_ROWS"]="0"
     if "LOCAL_RANK" not in os.environ:
         from start import _discover_runtime_env

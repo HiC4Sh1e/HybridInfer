@@ -2,9 +2,9 @@
 
 如需 HybridInfer 管理请求和 KV，请使用[模型直调后端](VLLM-ASCEND-MODEL.md)。两条路径共用本页的依赖准备步骤，启动方式不同。
 
-HybridInfer 通过 `model="ds41", backend="vllm_ascend"` 启动一个 vLLM V1 引擎。一个控制进程拥有八卡 worker。它直接接收已编码的 token，支持单请求分块预填、DSpark 贪心解码、增量输出计时和前缀缓存重置。不需要运行 HTTP 服务，也不需要安装 tpot41。只有复用已有精度基准的脚本需要读取 tpot41 的输入模板。
+HybridInfer 通过 `model="ds41", backend="vllm-ascend", mode="engine"` 启动一个 vLLM V1 引擎。一个控制进程拥有八卡 worker。它直接接收已编码的 token，支持单请求分块预填、DSpark 贪心解码、增量输出计时和前缀缓存重置。不需要运行 HTTP 服务，也不需要安装 tpot41。只有复用已有精度基准的脚本需要读取 tpot41 的输入模板。
 
-**适用模型**为 DeepSeek-V4.1-Flash，目标模型 40 层，草稿 3 层，隐藏维度 5,120，词表 129,280，候选源层 L20，检查点标注 FP8。以 1017 版为核对基准。**一次只接受一个请求**。B2、B4、B8、按槽管理 1M 虚拟空间、手工安装历史前缀的请求请使用原有 [ascend950](BACKENDS.md) 后端。
+**适用模型**为 DeepSeek-V4.1-Flash，目标模型 40 层，草稿 3 层，隐藏维度 5,120，词表 129,280，候选源层 L20，检查点标注 FP8。以 1017 版为核对基准。**一次只接受一个请求**。B2、B4、B8、按槽管理 1M 虚拟空间、手工安装历史前缀的请求请使用[tpot41 多批模式](BACKENDS.md)。
 
 ## 1. 版本选择
 
@@ -16,13 +16,13 @@ HybridInfer 通过 `model="ds41", backend="vllm_ascend"` 启动一个 vLLM V1 �
 | 可选 `qli_cp8` | 完整 `2fc94e5c3` | [原作者 ascendc 的 208b2fce](https://github.com/linfeng-yuan/ascend-dsv41-kernels/commit/208b2fce96e35efc4bd0bccdf56547b6b6b9607a) | 75 个静态导入通过。增加 38 列 C1 消费者描述符、长上下文 QLI-CP8 和可选 AscendC AOT。设备探测允许 32/64 或 36/72 |
 | 不兼容 | 完整 `2fc94e5c3` | `ebcaa045` | 缺 3 个入口及 3 个关键字参数，工厂在权重加载前报错 |
 
-两版包均声明 `0.2.0` 和 ABI `1.0`。完整引擎额外调用 `attention.qli_cp8.run_qli_cp8_for_layer`、`attention.long_consumer.project_indexed`、`fused_layer.bind_c1_consumer_context`。组描述符构造还传 `stage1_kinds`、`consumer_weights`，组发射传 `consumer_context`。仅把新模块复制进旧包仍会失败。[静态检查器](../hybridinfer/backends/vllm_ascend/compat.py)读取插件实际用到的导入、算子延迟导出表和两处调用的关键字。检查不加载驱动，无法证明二进制、数值和设备时序正确。
+两版包均声明 `0.2.0` 和 ABI `1.0`。完整引擎额外调用 `attention.qli_cp8.run_qli_cp8_for_layer`、`attention.long_consumer.project_indexed`、`fused_layer.bind_c1_consumer_context`。组描述符构造还传 `stage1_kinds`、`consumer_weights`，组发射传 `consumer_context`。仅把新模块复制进旧包仍会失败。[静态检查器](../hybridinfer/backends/vllm_ascend/ascend950/compat.py)读取插件实际用到的导入、算子延迟导出表和两处调用的关键字。检查不加载驱动，无法证明二进制、数值和设备时序正确。
 
 ## 2. 引擎和算子的分工
 
 | 层次 | 入口 | 负责的状态和工作 |
 |---|---|---|
-| HybridInfer | [统一工厂](../hybridinfer/core/factory.py)、[控制器](../hybridinfer/backends/vllm_ascend/engine.py) | 校验模型、容量、请求、版本，创建和释放引擎，将引擎返回包转换成 token、缓存命中数和时延 |
+| HybridInfer | [统一工厂](../hybridinfer/core/factory.py)、[控制器](../hybridinfer/backends/vllm_ascend/ascend950/engine.py) | 校验模型、容量、请求、版本，创建和释放引擎，将引擎返回包转换成 token、缓存命中数和时延 |
 | vLLM 0.35.0 | [LLMEngine](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/engine/llm_engine.py) | 处理输入和采样参数、调度、KV 页、前缀复用、进程通信及请求取消 |
 | vLLM-Ascend | [Worker V2](https://github.com/HiC4Sh1e/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/worker/v2/decode_specialization.py)、[模型执行器](https://github.com/HiC4Sh1e/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency/executor.py) | 权重加载与打包、图捕获、元数据更新、目标与草稿模型、跨层融合、DSpark 验证 |
 | dsv41_kernels | [六组算子](https://github.com/HiC4Sh1e/ascend-dsv41-kernels/tree/ebcaa045d20c26459905b32e46478d03c4ae1f91/src/dsv41_kernels) | Attention、MoE、Engram、跨层融合、投机解码、UbMem 通信。调用方拥有权重、临时区、通信窗口和图的生命周期 |
@@ -46,12 +46,12 @@ export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 git clone --single-branch -b feat/dsv41-low-latency-tp8 https://github.com/HiC4Sh1e/vllm-ascend.git ../va-src
 git clone https://github.com/HiC4Sh1e/ascend-dsv41-kernels.git ../dk-src
 python benchmarks/prepare_vllm_ds41.py ../va-src ../dk-src ../va-track --kernel-dest ../dk-track --mx
-python -m hybridinfer.backends.vllm_ascend.compat ../va-track ../dk-track
+python -m hybridinfer.backends.vllm_ascend.ascend950.compat ../va-track ../dk-track
 export VA="$PWD/../va-track" DK="$PWD/../dk-track"
 ```
 
-- `--kernel-dest` 在新的算子副本上应用[边界 MoE 补丁](../patches/dsv41-kernels-track-f.patch)。把下一层 QKV 的同步标志集中在 `sync_contract`，沿用编号 13。边界层在 W4B 构造时显式选择跳过 mHC，无需重建规格对象。去掉此选项可使用原版 `ebcaa045`，此时应将 `DK` 指向该版本的干净检出目录。
-- `--mx` 针对缺少 `tile_kernels.quant` 的环境。仅在模块缺失且没有已打包输入的 6 行目标 QKV 路径，使用 [torch_npu 动态 MX 量化](../patches/vllm-ascend-ds41-mx.patch)，把每行 160 个尺度字节重排成 80 个 int16。其他形状和缺失依赖会报错。已经提供原生 `tile_kernels` 时可以省略。该补丁的数值一致性需要单独验证。
+- `--kernel-dest` 在新的算子副本上应用[边界 MoE 补丁](../tools/vllm_ascend/ascend950/dsv41-kernels-track-f.patch)。把下一层 QKV 的同步标志集中在 `sync_contract`，沿用编号 13。边界层在 W4B 构造时显式选择跳过 mHC，无需重建规格对象。去掉此选项可使用原版 `ebcaa045`，此时应将 `DK` 指向该版本的干净检出目录。
+- `--mx` 针对缺少 `tile_kernels.quant` 的环境。仅在模块缺失且没有已打包输入的 6 行目标 QKV 路径，使用 [torch_npu 动态 MX 量化](../tools/vllm_ascend/ascend950/vllm-ascend-ds41-mx.patch)，把每行 160 个尺度字节重排成 80 个 int16。其他形状和缺失依赖会报错。已经提供原生 `tile_kernels` 时可以省略。该补丁的数值一致性需要单独验证。
 
 若要使用完整分支的 QLI-CP8 和 C1 融合，另取原作者的扩展算子版本。两个方案选一个安装到独立环境。
 
@@ -69,10 +69,10 @@ make -C "$DK/ascendc" -j8 install
 export SOC_VERSION=ascend950dt_9582 COMPILE_CUSTOM_KERNELS=1
 python -m pip install --no-deps -e "$VA"
 export PYTHONPATH="$PWD:$VA:$DK/src${PYTHONPATH:+:$PYTHONPATH}"
-python -m hybridinfer.backends.vllm_ascend.compat "$VA" "$DK"
+python -m hybridinfer.backends.vllm_ascend.ascend950.compat "$VA" "$DK"
 ```
 
-使用 `qli_cp8` 和 `--kernel-dest` 时，[C2 建图参数补丁](../patches/dsv41-kernels-c2.patch)只在副本上生效。上游 C1 长序列新增 Gather 工作区，C2 的发布内核仍只暴露 11 个重索引参数。C2 内联路径跳过前三个查询参数后只传 11 项，不将 C1 专属工作区传入。补丁还把 AscendC 的 `ui32` 视图映射到 `torch.uint32`。完成可选 AOT 构建后，运行 `python benchmarks/check_vllm_ds41_kernels.py` 逐个检查 C++ 签名和 C1/C2 编译入口。该检查不发射 NPU 内核。
+使用 `qli_cp8` 和 `--kernel-dest` 时，[C2 建图参数补丁](../tools/vllm_ascend/ascend950/dsv41-kernels-c2.patch)只在副本上生效。上游 C1 长序列新增 Gather 工作区，C2 的发布内核仍只暴露 11 个重索引参数。C2 内联路径跳过前三个查询参数后只传 11 项，不将 C1 专属工作区传入。补丁还把 AscendC 的 `ui32` 视图映射到 `torch.uint32`。完成可选 AOT 构建后，运行 `python benchmarks/check_vllm_ds41_kernels.py` 逐个检查 C++ 签名和 C1/C2 编译入口。该检查不发射 NPU 内核。
 
 ## 4. 使用
 
@@ -83,7 +83,7 @@ import os
 from hybridinfer import create
 
 if __name__ == "__main__":
-    worker = create(dict(model="ds41", backend="vllm_ascend",
+    worker = create(dict(model="ds41", backend="vllm-ascend", mode="engine",
                          model_dir=os.environ["DS41_MODEL"], max_seq_len=16384,
                          prefill_chunk=2048, enable_prefix_caching=False))
     try:
@@ -110,7 +110,7 @@ HybridRSI 可通过 `hybridinfer:create` 启动工作进程。控制流示例如
 
 ```bash
 python -m hybridrsi serve --root . --factory hybridinfer:create --timeout 1200 \
-  --config "$(python -c 'import json,os; print(json.dumps(dict(model="ds41",backend="vllm_ascend",model_dir=os.environ["DS41_MODEL"])))')"
+  --config "$(python -c 'import json,os; print(json.dumps(dict(model="ds41",backend="vllm-ascend", mode="engine",model_dir=os.environ["DS41_MODEL"])))')"
 ```
 
 向标准输入逐行写入 `{"op":"infer","request":{"token_ids":[12,24,36],"max_new_tokens":16}}` 和 `{"op":"exit"}`。策略切换可沿用 `apply` 和 `undo`。该后端没有导出或导入设备 KV 的接口，不能无损热迁移。跨进程重启需评估两份权重的峰值，资源不足时先关闭旧实例再新建。重新选择 `ascend950` 或 `tpot41` 时须使用各自的分布式启动方式。

@@ -1,8 +1,8 @@
 # HybridInfer 直接调用 vLLM-Ascend 的 DS41 模型
 
-**可行，推荐接入点为每个 TP rank 的 DS41 模型前向。** HybridInfer 决定哪些 token 在本轮参与计算，持有 KV 页号和请求进度。vLLM-Ascend 负责把张量变成模型所需的格式并运行网络。当前 `ds41 / vllm_ascend_model` 是单请求实验后端。已验证八卡加载目标和草稿模型，精度、时间及限制见[分阶段验证](../benchmarks/DS41-DIRECT.md)。
+**可行，推荐接入点为每个 TP rank 的 DS41 模型前向。** HybridInfer 决定哪些 token 在本轮参与计算，持有 KV 页号和请求进度。vLLM-Ascend 负责把张量变成模型所需的格式并运行网络。当前 `backend="vllm-ascend", mode="direct"` 支持单请求。已验证八卡加载目标和草稿模型，精度、时间及限制见[分阶段验证](../benchmarks/DS41-DIRECT.md)。
 
-**选择精度参照**　[四组对照](../benchmarks/DS41-FOUR-WAY.md)以 vLLM-Ascend-Stock 的相同输入、相同采样参数及实际输出作为直调实验的验收依据。两种 vLLM-Ascend 后端与 TPOT41 的英文差异只记录。未通过完整引擎对照的候选保留为实验选项。依赖原版输出语义时使用 [vLLM-Ascend-Stock](VLLM-ASCEND.md)。
+**选择精度参照**　[四组对照](../benchmarks/DS41-FOUR-WAY.md)以 vLLM-Ascend-Stock 的相同输入、相同采样参数及实际输出作为直调实验的验收依据。两种 vLLM-Ascend 模式与 TPOT41 的英文差异只记录。未通过完整引擎对照的候选保留为实验选项。依赖原版输出语义时使用 [vLLM-Ascend-Stock](VLLM-ASCEND.md)。
 
 **早期结果**　[六档对照和变体探针](../benchmarks/DS41-REPLAY.md)显示，开启整轮图和草稿提交图后，512K 的重复序列快于既有纯 TP8。另一个非重复提示上，普通 DSpark 与图重放都不同于逐 token 贪心。精确复现逐 token 输出时保留默认请求参数 `dspark=False`。不得把重复序列的性能推广到一般提示或多槽服务。
 
@@ -32,20 +32,20 @@
 ```
 
 - [DS41 请求循环](../hybridinfer/models/ds41_single.py)持有生成上限、EOS、分块边界、历史和提交位置。支持 B1，拒绝并发和嵌套多行。预填中间块不计算 logits，最后一块只对最后一行投影。请求返回前缀命中量、TTFT、TPOT、ITL、交付时间及可选投机统计。
-- [每卡适配](../hybridinfer/backends/vllm_ascend/rank.py)调用权重加载器 `get_model`、静态布局工具、注意力 builder 和模型前向。输入位置为 int64，token、查询边界及序列长度为 int32。历史从最近的 token 向前排列，不足用 -1 填充。传入 `query_start_loc=[0,T]` 并在前向后等待 Engram 查表完成。缺少查询边界可能让上游按空历史处理。
+- [每卡适配](../hybridinfer/backends/vllm_ascend/ascend950/rank.py)调用权重加载器 `get_model`、静态布局工具、注意力 builder 和模型前向。输入位置为 int64，token、查询边界及序列长度为 int32。历史从最近的 token 向前排列，不足用 -1 填充。传入 `query_start_loc=[0,T]` 并在前向后等待 Engram 查表完成。缺少查询边界可能让上游按空历史处理。
 - [启动示例](../benchmarks/vllm_ds41_rank.py)使用 `EngineArgs` 创建一次配置，注册昇腾算子和 TP 通信组。运行期间没有 `LLMEngine`、`EngineCore`、vLLM Scheduler、KVCacheManager 或 ModelRunner 实例。仍依赖 vLLM 0.35.0 的 Python 模块、算子库及设备环境。轻量化指执行路径与状态归属，暂未量化安装体积、内存或时延收益。
-- 现有 [tpot41 对照](../hybridinfer/backends/tpot41.py)也由外部启动八个 rank，但将整次生成交给 `TPOTEngine.generate_stream`。本次直调交给外部模型的是一次前向。现有 [ascend950](../hybridinfer/backends/ascend950/ds41_runtime.py) 深度复用 tpot41 的权重和算子，仍是多槽、前缀共享、图重放和多批解码的主路径。这三个后端之间不能直接交换 KV 指针。
+- 现有 [tpot41 对照](../hybridinfer/backends/tpot41/ascend950/single.py)也由外部启动八个 rank，但将整次生成交给 `TPOTEngine.generate_stream`。本次直调交给外部模型的是一次前向。现有 [ascend950](../hybridinfer/backends/tpot41/ascend950/ds41_runtime.py) 深度复用 tpot41 的权重和算子，仍是多槽、前缀共享、图重放和多批解码的主路径。这三个后端之间不能直接交换 KV 指针。
 
 ## KV 如何由 HybridInfer 管理
 
-1. **启动时确定物理布局。** 从每层读取规格，按支持的布局确定组、张量形状和内核块宽。每卡 `kv_bytes` 由调用者提供，所有 rank 一致。使用上游低层分配和绑定函数创建模型需要的 packed cache 视图，预算之外还需给权重、临时区和通信留显存。HybridInfer 维护[页表与占用状态](../hybridinfer/backends/vllm_ascend/pages.py)。
+1. **启动时确定物理布局。** 从每层读取规格，按支持的布局确定组、张量形状和内核块宽。每卡 `kv_bytes` 由调用者提供，所有 rank 一致。使用上游低层分配和绑定函数创建模型需要的 packed cache 视图，预算之外还需给权重、临时区和通信留显存。HybridInfer 维护[页表与占用状态](../hybridinfer/backends/vllm_ascend/ascend950/pages.py)。
 2. **按请求准入。** 0 号块保留，各组从同一个 ID 空间分配。逻辑表要能覆盖所有位置，还要为一次验证可能多算的 5 行留空间。普通组按块宽分配，环形状态独占一块。滑窗组根据可见窗口、最大单次前向行数、5 行回退余量和块边界预留，历史页按逻辑块号轮转。内存不足时在执行前拒绝请求。
 3. **前缀复用。** `worker.pin(ids)` 分块预填并固定一份不可变前缀，返回内容摘要。后续请求须提供 `prefix_ids=[key]` 和非空 `suffix_ids`。完整页直接共享，末尾未写满的页和环形状态复制到请求独占块。请求完成时清空活动表，固定前缀保留到 `unpin()`。句柄只在本实例有效，调用者负责所有 rank 的输入一致。这里的页是各组以 token 为单位的逻辑块，与原生后端 16 MiB 的虚拟映射页不同。
 4. **顺序提交。** `committed` 始终指向首个未提交位置。预填只提交本块，贪心每步提交一行。异常退出释放临时页，前向失败的 worker 会拒绝后续请求，以免沿用设备侧不完整状态。
 
 ## 三层 DSpark 与回退
 
-构造时指定 `dspark=True` 加载[草稿模型](../hybridinfer/backends/vllm_ascend/dspark.py)。请求级 `dspark` 默认关闭，因此可在相同进程比较逐 token 解码和多轮投机。配置文件中的 5 表示每轮候选数，三层草稿权重和目标网络的辅助层号是两个独立概念。
+构造时指定 `dspark=True` 加载[草稿模型](../hybridinfer/backends/vllm_ascend/ascend950/dspark.py)。请求级 `dspark` 默认关闭，因此可在相同进程比较逐 token 解码和多轮投机。配置文件中的 5 表示每轮候选数，三层草稿权重和目标网络的辅助层号是两个独立概念。
 
 - 预填由目标模型产生第一个 token。拼接第 37、38、39 层的辅助隐状态，生成三层草稿所需的上下文 KV。
 - 以最后交付、尚未写入 KV 的 token 为锚点，再填 4 个噪声 token。T=5 草稿按非因果注意力生成隐状态，结合前一个 token 的 Markov 偏置逐步选出 5 枚候选。
@@ -121,7 +121,7 @@ python benchmarks/ds41_compare_report.py stock.jsonl tuned.jsonl direct.jsonl
 | `sharded_heads=True` | 需要整轮图。用 TP8 局部词表、Markov 采样和目标分片选词。需要匹配的 UB 通信窗口和无额外变换的 BF16 输出头。 |
 | `paired_engram=True` | 构造时绑定原版 L1 和 L14 的联合查表、映射和投影。仅作用于六行验证图。请求数固定为一，传入真实的三个历史 token。形状或设备能力不匹配时报错。 |
 | `pinned_round=True` | 只在 `inline_context` 生效。每轮将位置、锚点、历史和覆盖标记直接从固定页主机缓冲区拷入图，回读五个草稿和六个预测。当前流同步后主机再读取，下一轮可安全复用。 |
-| `fused_round_io=True` | 只在图内提交且使用分片输出头时生效。用 [两个 Triton 内核](../hybridinfer/backends/vllm_ascend/triton_round.py)分别生成位置、地址和历史，以及执行分片候选归约。 |
+| `fused_round_io=True` | 只在图内提交且使用分片输出头时生效。用 [两个 Triton 内核](../hybridinfer/backends/vllm_ascend/ascend950/triton_round.py)分别生成位置、地址和历史，以及执行分片候选归约。 |
 | `compiled_prefill=True` | 超过六行的预填块走完整引擎使用的可变长目标主干编译入口。模型无法编译时拒绝该配置。草稿与验证保持独立的固定形状图。 |
 
 `worker.pin_pages(ids, cache_tokens)` 允许从一条完整预热提示构建缓存。首个参数含额外的 0 到 128 个预热位置。第二个参数只计要共享的整页部分，需要是 128 的正整数倍、满足每组块大小对齐，并且尾长不超过预填块长。仅保留共享页的映射和前缀 token。物理分配仍保留本次预热的整段，直到 `unpin()`。压缩环形缓存按请求重新分配并清零。默认 `pin(ids)` 继续支持非整页切分和环形状态复制。
@@ -132,7 +132,7 @@ python benchmarks/ds41_compare_report.py stock.jsonl tuned.jsonl direct.jsonl
 from hybridinfer import create
 
 # cfg 是本 TP rank 已初始化且尚未绑定模型的 vLLM 配置。
-worker = create(dict(model="ds41", backend="vllm_ascend_model", vllm_config=cfg,
+worker = create(dict(model="ds41", backend="vllm-ascend", mode="direct", vllm_config=cfg,
                      kv_bytes=4 << 30, dspark=True, graphs=True,
                      round_graph=True, context_graph=True))
 try:
@@ -143,7 +143,7 @@ finally:
     worker.close()
 ```
 
-[整轮图](../hybridinfer/backends/vllm_ascend/steps.py)的输入是当前位置、锚点和 Engram 历史。额外五个位置用于受控回退探针，普通请求固定填 -1。每轮从设备上的位置计算真实长度，CPU 上限仅用于布局。按当前块表索引物理槽，即使第一次捕获时物理页连续也不固化首块地址。草稿 T=5 只读取前五行，目标 T=6 覆盖整段。独立提交模式的图输出带回三层辅助状态，HybridInfer 在图外决定接受数，仅对实际交付的行写入草稿上下文。末尾只交付三枚时也只提交三行。
+[整轮图](../hybridinfer/backends/vllm_ascend/ascend950/steps.py)的输入是当前位置、锚点和 Engram 历史。额外五个位置用于受控回退探针，普通请求固定填 -1。每轮从设备上的位置计算真实长度，CPU 上限仅用于布局。按当前块表索引物理槽，即使第一次捕获时物理页连续也不固化首块地址。草稿 T=5 只读取前五行，目标 T=6 覆盖整段。独立提交模式的图输出带回三层辅助状态，HybridInfer 在图外决定接受数，仅对实际交付的行写入草稿上下文。末尾只交付三枚时也只提交三行。
 
 ### 配套软件与复测
 
@@ -154,7 +154,7 @@ python -m benchmarks.prepare_vllm_ds41 "$VA_SRC" "$DK_SRC" "$VA" \
     --profile qli_cp8 --kernel-dest "$DK" --mx --direct-graphs
 ```
 
-新增的[末层条件修正](../patches/vllm-ascend-ds41-tail.patch)仅作用于指定的插件副本。捕获期间输出头可延迟到目标网络尾部处理，但仅实际末层可触发尾部折叠。同步 Engram 查询在捕获流内完成，不再对预填使用的辅助流插入等待。
+新增的[末层条件修正](../tools/vllm_ascend/ascend950/vllm-ascend-ds41-tail.patch)仅作用于指定的插件副本。捕获期间输出头可延迟到目标网络尾部处理，但仅实际末层可触发尾部折叠。同步 Engram 查询在捕获流内完成，不再对预填使用的辅助流插入等待。
 
 ```bash
 torchrun --standalone --nproc-per-node=8 benchmarks/ds41_compare.py direct "$DS41_MODEL" \

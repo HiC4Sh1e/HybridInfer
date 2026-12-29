@@ -5,8 +5,8 @@ from unittest import TestCase
 from unittest.mock import patch
 import hashlib
 
-from patches import ds41_row_fp4 as overlay
-from patches.ds41_row_dsl import BODY
+from tools.vllm_ascend.ascend950 import ds41_row_fp4 as overlay
+from tools.vllm_ascend.ascend950.ds41_row_dsl import BODY
 
 
 def generated(offset):

@@ -6,10 +6,10 @@ from unittest.mock import Mock, patch
 import torch
 
 from hybridinfer import create
-from hybridinfer.backends.vllm_ascend.pages import Group, Pages
-from hybridinfer.backends.vllm_ascend.rank import RankTarget
+from hybridinfer.backends.vllm_ascend.ascend950.pages import Group, Pages
+from hybridinfer.backends.vllm_ascend.ascend950.rank import RankTarget
 
-ROUTE = dict(model="ds41", backend="vllm_ascend_model")
+ROUTE = dict(model="ds41", backend="vllm-ascend", mode="direct")
 
 
 class Cache(TestCase):
@@ -82,7 +82,7 @@ class Cache(TestCase):
         self.assertIsNone(worker._key)
 
     def test_metadata_joins_on_success_and_error(self):
-        from hybridinfer.backends.vllm_ascend.rank import _target_forward
+        from hybridinfer.backends.vllm_ascend.ascend950.rank import _target_forward
         owner = Mock()
         with _target_forward(None):
             self.assertEqual(owner.mock_calls, [])
@@ -133,7 +133,7 @@ class Cache(TestCase):
 
 
 class Target:
-    backend = "vllm_ascend_model"
+    backend = "vllm-ascend"
 
     def __init__(self):
         self.pages = Pages([Group(4, 12), Group(8, 1, True)], 14, 48, "cpu", Mock())
@@ -151,7 +151,7 @@ class Target:
 class Direct(TestCase):
     def setUp(self):
         self.target = Target()
-        with patch("hybridinfer.backends.vllm_ascend.rank.load_target", return_value=(self.target, 8, [18])):
+        with patch("hybridinfer.backends.vllm_ascend.ascend950.rank.load_target", return_value=(self.target, 8, [18])):
             self.worker = create(dict(ROUTE, vllm_config=object(), kv_bytes=1024))
         self.addCleanup(self.worker.close)
 

@@ -47,7 +47,7 @@ class CacheStudy(unittest.TestCase):
         from pathlib import Path
         from benchmarks.ds41_cache_trace import spans
         from benchmarks.ds41_cache_compare import attention_diff, compare
-        path = Path(__file__).resolve().parents[1]/"benchmarks"
+        path = Path(__file__).resolve().parents[1]/"benchmarks"/"data"
         report = compare(path/"ds41-cache-stock.jsonl.gz", path/"ds41-cache-direct.jsonl.gz",
                          path/"ds41-stock-repeat.jsonl.gz")
         self.assertTrue(report["stock_reproduced"])
@@ -72,7 +72,7 @@ class CacheStudy(unittest.TestCase):
         import json
         from pathlib import Path
         from benchmarks.ds41_cache_compare import source_comparison
-        path = Path(__file__).resolve().parents[1]/"benchmarks"
+        path = Path(__file__).resolve().parents[1]/"benchmarks"/"data"
         report = source_comparison(path/"ds41-profile-stock.jsonl.gz", path/"ds41-source-direct.jsonl.gz",
                                    path/"ds41-stock-repeat.jsonl.gz")
         # Integer request indices become strings in the portable JSON report.
@@ -106,7 +106,7 @@ class CacheStudy(unittest.TestCase):
         self.assertEqual(params["plan"]["digest"],bits(raw[3]))
 
     def test_fused_plan_hit_reissues_its_own_jobs(self):
-        from hybridinfer.backends.vllm_ascend.rank import RoundMetadata, _target_forward
+        from hybridinfer.backends.vllm_ascend.ascend950.rank import RoundMetadata, _target_forward
         cache = NS(_plan=None)
         state = NS(_tasks=(), _replay_cache=cache, executor=NS(submission_in_flight=False))
         cache.reset = lambda: setattr(cache, "_plan", None)
@@ -168,8 +168,8 @@ class CacheStudy(unittest.TestCase):
     def test_replay_cold_to_two_probes(self):
         from pathlib import Path
         from benchmarks.ds41_layout import extract, replay, validate, reverse_one_pair
-        from hybridinfer.backends.vllm_ascend.pages import Group, Pages
-        source = Path(__file__).resolve().parents[1]/"benchmarks/ds41-cache-stock.jsonl.gz"
+        from hybridinfer.backends.vllm_ascend.ascend950.pages import Group, Pages
+        source = Path(__file__).resolve().parents[1]/"benchmarks/data/ds41-cache-stock.jsonl.gz"
         layout = extract(source)
         self.assertEqual(validate(layout, 9279), 424)
         flipped = reverse_one_pair(layout)
@@ -215,7 +215,7 @@ class CacheStudy(unittest.TestCase):
 
     def test_relocation_and_zeroing_only_touch_private_pages(self):
         from benchmarks.ds41_cache_direct import placement
-        from hybridinfer.backends.vllm_ascend.pages import Group, Pages
+        from hybridinfer.backends.vllm_ascend.ascend950.pages import Group, Pages
         zero = Mock()
         pool = Pages([Group(128, 8), Group(32, 1, True)], 20, 1024, "cpu", zero)
         with placement(pool, 7, True):
@@ -234,9 +234,9 @@ class CacheStudy(unittest.TestCase):
             self.assertEqual(pool.tables[0][0,:3].tolist(), [1,2,3])
 
     def test_static_metadata_owned_by_one_unused_round_graph(self):
-        from hybridinfer.backends.vllm_ascend.pages import Group, Pages
-        from hybridinfer.backends.vllm_ascend.steps import StepGraphs
-        from hybridinfer.backends.vllm_ascend.rank import create
+        from hybridinfer.backends.vllm_ascend.ascend950.pages import Group, Pages
+        from hybridinfer.backends.vllm_ascend.ascend950.steps import StepGraphs
+        from hybridinfer.backends.vllm_ascend.ascend950.rank import create
         pool = Pages([Group(128, 16), Group(32, 1, True)], 128, 2048, "cpu", Mock())
         rank = NS(pages=pool, draft=NS(noise=0))
         a,b = StepGraphs(rank),StepGraphs(rank)
@@ -283,7 +283,7 @@ class CacheStudy(unittest.TestCase):
             self.skipTest("HybridRSI is optional outside the paired evaluation")
         from benchmarks.ds41_align_report import report
         from benchmarks.ds41_stock_parity import load
-        root = Path(__file__).resolve().parents[1]/"benchmarks"
+        root = Path(__file__).resolve().parents[1]/"benchmarks"/"data"
         stock = load(root/"ds41-stock-replay.jsonl.gz")
         old = load(root/"ds41-compiled.jsonl.gz")
         frozen = load(root/"ds41-stock-repeat.jsonl.gz")

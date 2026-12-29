@@ -5,10 +5,10 @@ from unittest.mock import Mock, patch
 
 import torch
 
-from hybridinfer.backends.ascend_graph import TensorGraphs
-from hybridinfer.backends.vllm_ascend.dspark import Draft
-from hybridinfer.backends.vllm_ascend.pages import Group, Pages
-from hybridinfer.backends.vllm_ascend.rank import _copy_block
+from hybridinfer.hardware.ascend950 import TensorGraphs
+from hybridinfer.backends.vllm_ascend.ascend950.dspark import Draft
+from hybridinfer.backends.vllm_ascend.ascend950.pages import Group, Pages
+from hybridinfer.backends.vllm_ascend.ascend950.rank import _copy_block
 from hybridinfer.models.ds41_single import DS41Single
 
 

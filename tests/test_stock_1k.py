@@ -8,7 +8,7 @@ import torch
 
 from benchmarks import ds41_stock_1k as stock
 from benchmarks.ds41_stock_1k_report import audit_packets, check_device, report
-from hybridinfer.benchmark_lengths import repeat_reference
+from hybridinfer.experiments.benchmark_lengths import repeat_reference
 
 
 def fake_engine(dual, pattern):

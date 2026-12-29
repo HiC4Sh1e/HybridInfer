@@ -3,10 +3,10 @@ from types import SimpleNamespace as NS
 
 import numpy as np
 
-from hybridinfer.ds41_batch_clock import summarize
-from hybridinfer.ds41_runtime import _batch_kernel, index_modes
-from hybridinfer.ds41_scale import arms, milestones
-from hybridinfer.ds41_scale_probe import inputs, errors
+from hybridinfer.experiments.ds41_batch_clock import summarize
+from hybridinfer.backends.tpot41.ascend950.ds41_runtime import _batch_kernel, index_modes
+from hybridinfer.experiments.ds41_scale import arms, milestones
+from hybridinfer.experiments.ds41_scale_probe import inputs, errors
 
 
 class ScalingTests(unittest.TestCase):

@@ -19,7 +19,7 @@ B1 两列均为每请求 TPOT，单位为 ms/token。B2、B4、B8 单元格为�
 | 256K | 99.951% | 0.879738 | 0.850704 | 3.300% | 1.6115 / 1241.1 | 3.1294 / 1278.2 | 6.2126 / 1287.7 | 8.38% |
 | 512K | 99.976% | 1.091844 | 1.037029 | 5.020% | 1.8897 / 1058.3 | 3.7262 / 1073.5 | 7.4114 / 1079.4 | 10.26% |
 
-[完整矩阵](ds41-optimized.csv) 包含多请求对照、接受率、区间和尾延迟变化。[历轮解码数据](ds41-trials.csv) 保留运行完成且可核验的消融组与负收益。每次构建和重新加载都可能改变算子布局与时延。不同轮次只比较各自的配对降幅。
+[完整矩阵](data/ds41-optimized.csv) 包含多请求对照、接受率、区间和尾延迟变化。[历轮解码数据](data/ds41-trials.csv) 保留运行完成且可核验的消融组与负收益。每次构建和重新加载都可能改变算子布局与时延。不同轮次只比较各自的配对降幅。
 
 ## 为什么短序列收益很小
 
@@ -45,18 +45,18 @@ V13 在 6K 有一次快 0.295%，另一次慢 0.055%。区间只反映一次常�
 ## 批量计算和剩余开销
 
 - 原图 6K、B8 单轮 32.001 ms，MoE 占 14.717 ms，普通和索引 Attention 合计 13.984 ms。原生批量图在 31 个普通融合层每层只启动一次，复用设备描述表，各请求有独立 KV 和游标。内核内部仍按请求执行。其余 9 层的 Attention、草稿与验证仍按请求分块。
-- [目标 MoE](../hybridinfer/ds41_moe.py) 每层启动一次，将两条请求的门控与共享专家上、下投影合成 12 行。路由专家、W2 求和及 BF16 归约保留六行顺序。第一组消融在 6K、B8 下单独合并普通 Attention 降低 TPOT 0.243%，单独合并 MoE 降低 5.173%，两项合用降低 5.430%。主要收益来自 MoE，吞吐随批量增加仍受串行部分限制。
+- [目标 MoE](../hybridinfer/backends/tpot41/ascend950/ds41_moe.py) 每层启动一次，将两条请求的门控与共享专家上、下投影合成 12 行。路由专家、W2 求和及 BF16 归约保留六行顺序。第一组消融在 6K、B8 下单独合并普通 Attention 降低 TPOT 0.243%，单独合并 MoE 降低 5.173%，两项合用降低 5.430%。主要收益来自 MoE，吞吐随批量增加仍受串行部分限制。
 - 曾按请求拆分索引计算并交换选中位置。自定义通信和 HCCL 版本出现异常参考输出或非有限值，最后一次在 B2 启动校验中失败。四次相关试验都排除在性能表外，并移除了对应的实现。具体错误源尚未确定。
 
 ## 历史批量预填实验（当前已停用）
 
 以下数据对应 [d2e417b](https://github.com/HiC4Sh1e/HybridInfer/tree/d2e417b730e77905db4e33c63e4b97b0745e12a8)。当前所有后缀都按 B1 预填，包含完整命中公共前缀后恰好剩余 128 个 token 的场景。历史结果仍可用 `ds41_trial_report --prefill` 离线读取。新试验不再生成批量预填记录。
 
-[预填实现](../hybridinfer/ds41_prefill.py) 要求 B=2、4、8，前缀完整命中且结束位置为偶数，每请求恰好有 128 个新 token。合并嵌入、哈希、MoE 和词表处理。每条请求的末块用同一请求的数据补齐，每个目标层执行 22 次批量 MoE。mHC、Attention 和 DSpark 保留逐请求浮点计算形状。不满足条件时使用原有的逐请求预填。
+[预填实现](../hybridinfer/backends/tpot41/ascend950/ds41_prefill.py) 要求 B=2、4、8，前缀完整命中且结束位置为偶数，每请求恰好有 128 个新 token。合并嵌入、哈希、MoE 和词表处理。每条请求的末块用同一请求的数据补齐，每个目标层执行 22 次批量 MoE。mHC、Attention 和 DSpark 保留逐请求浮点计算形状。不满足条件时使用原有的逐请求预填。
 
-[18 组配对预填](ds41-prefill.csv) 均通过压缩 KV 增量、索引键、滑窗、历史、草稿、首 token 及后续图回放检查，含槽位复制和同步的耗时降低 12.02%–34.80%。每个配置先串行再批量，各测一次，结果用于估算量级。512K、B8 从 5.664 s 降至 4.983 s。[不同加载的预填结果](ds41-prefill-trials.csv)单列。
+[18 组配对预填](data/ds41-prefill.csv) 均通过压缩 KV 增量、索引键、滑窗、历史、草稿、首 token 及后续图回放检查，含槽位复制和同步的耗时降低 12.02%–34.80%。每个配置先串行再批量，各测一次，结果用于估算量级。512K、B8 从 5.664 s 降至 4.983 s。[不同加载的预填结果](data/ds41-prefill-trials.csv)单列。
 
-首次尝试将 Attention、mHC 和草稿也扩成批量浮点形状。18 组全有状态差异，其中 16 组还出现预测或控制字段差异。因此仅保留诊断入口。见[预填消融](ds41-prefill-ablation.csv)。旧版长前缀构建任务挂载了未识别 `bulk_prefix` 的目录，旧构建耗时无法证明大分块方案的效果。本轮在运行容器内核验源码和 11 个动态库的 SHA-256，仅报告命中后 128-token 后缀的预填收益。
+首次尝试将 Attention、mHC 和草稿也扩成批量浮点形状。18 组全有状态差异，其中 16 组还出现预测或控制字段差异。因此仅保留诊断入口。见[预填消融](data/ds41-prefill-ablation.csv)。旧版长前缀构建任务挂载了未识别 `bulk_prefix` 的目录，旧构建耗时无法证明大分块方案的效果。本轮在运行容器内核验源码和 11 个动态库的 SHA-256，仅报告命中后 128-token 后缀的预填收益。
 
 ## 如何复现解码测试
 
@@ -74,14 +74,14 @@ mkdir results/trial
 RESULTS="$PWD/results/trial" DS41_STAGE=trial DS41_BATCHES=2,4,8 DS41_PROBE=1 \
   DS41_OPTIONS=v13,v14,v15,v16,short20,v11,both_v13,both_v11,smoke \
   STEPS=40 REPS=6 LENGTHS=6144,16384,65536,131072,262144,524288 \
-  python -m hybridinfer.ds41_bench
+  python -m hybridinfer.experiments.ds41_bench
 ```
 
 3. 在安装 HybridRSI 与 HybridInfer 的主机上离线复核。每一对的顺序交替，固定 40 轮。短序列 B1 的 `short20` 把 6 对扩至 20 对。首轮消融使用 4 对 × 24 轮。可用 `DS41_OPTIONS=moe,attention,both,smoke` 单测融合项。试验入口拒绝 `paired`、`strict`、`prefill` 和 `grouped`，以免将串行结果误报为批量预填。
 
 ```bash
-python -m hybridinfer.ds41_trial_report results/trial results/all.csv
-python -m hybridinfer.ds41_trial_report results/trial results/selected.csv --matrix --short v14
+python -m hybridinfer.experiments.ds41_trial_report results/trial results/all.csv
+python -m hybridinfer.experiments.ds41_trial_report results/trial results/selected.csv --matrix --short v14
 ```
 
 计时包含设备图和双缓冲结果回传，排除加载、预热、前缀、预填、参考生成及离线校验。TPOT = B × 毫秒数 / 实际提交数，吞吐 = 1000 × B / TPOT。表中 TPOT 为各次回放的算术平均值，吞吐由该均值换算。每条请求另外保留 1024 个系统 token，命中率只计用户部分 N，命中 N−128。批内最后 96 个填充 token 分别构造，另外用混合长度短问句验证至 EOS 或 24 个 token。

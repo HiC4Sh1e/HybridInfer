@@ -207,7 +207,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stock", type=Path)
     parser.add_argument("direct", type=Path, nargs="?")
-    parser.add_argument("--gold", type=Path, default=Path(__file__).with_name("ds41-stock-repeat.jsonl.gz"))
+    parser.add_argument("--gold", type=Path, default=Path(__file__).parent / "data" / "ds41-stock-repeat.jsonl.gz")
     parser.add_argument("--require-repeatable", action="store_true")
     parser.add_argument("--profile-trace", action="store_true",
                         help="read stock warmup and probe traces from ds41_vllm_stock --trace-prefill")

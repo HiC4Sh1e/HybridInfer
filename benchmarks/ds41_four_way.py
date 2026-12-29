@@ -8,7 +8,7 @@ import gzip
 import json
 
 from hybridinfer.core.timing import round_timing
-from hybridinfer.benchmark_lengths import MIN_OUTPUT, measured_length, repeat_reference
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT, measured_length, repeat_reference
 from hybridinfer.models.ds41 import digest
 if __package__:
     from .ds41_stock_parity import probe_set
@@ -125,7 +125,7 @@ def compare(paths, mode, repeats=5, lengths=LENGTHS):
     rows, probes = [], {}
     if set(paths) != set(LABELS) or repeats < 1:
         raise ValueError("need four runs and positive repeats")
-    reference = read(Path(__file__).with_name("ds41-direct.jsonl.gz"))
+    reference = read(Path(__file__).parent / "data" / "ds41-direct.jsonl.gz")
     prompts = {r["length"]: r["full_input"] for r in reference
                if r["backend"] == "tp8" and r["event"] == "prefix"}
     gold = {r["length"]: r["output_digest"] for r in reference

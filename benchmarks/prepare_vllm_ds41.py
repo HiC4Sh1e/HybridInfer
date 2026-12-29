@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from hybridinfer.backends.vllm_ascend.compat import audit
+from hybridinfer.backends.vllm_ascend.ascend950.compat import audit
 
 PLUGIN = "2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1"
 BASE_BINDINGS = "bfbb08575e75e717da179ca889144da49bbbb918"
@@ -21,7 +21,7 @@ def prepare(plugin, kernels, dest, profile, mx=False, kernel_dest=None, direct_g
     if direct_graphs and profile != "qli_cp8":
         raise ValueError("direct graph capture requires the pinned qli_cp8 plugin")
     plugin, kernels, dest = (Path(p).resolve() for p in (plugin, kernels, dest))
-    patches = Path(__file__).resolve().parents[1] / "patches"
+    patches = Path(__file__).resolve().parents[1] / "tools" / "vllm_ascend" / "ascend950"
     outputs = [dest] + ([Path(kernel_dest).resolve()] if kernel_dest else [])
     for directory in outputs:
         if directory.exists() or any(directory.is_relative_to(p) for p in (plugin, kernels)):

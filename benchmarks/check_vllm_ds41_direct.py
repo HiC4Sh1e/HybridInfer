@@ -7,9 +7,9 @@ import torch
 import triton
 
 from hybridinfer.models.ds41_single import DS41Single
-from hybridinfer.backends.vllm_ascend.dspark import Draft
-from hybridinfer.backends.vllm_ascend.pages import Pages
-from hybridinfer.backends.vllm_ascend.rank import RankTarget, _layout
+from hybridinfer.backends.vllm_ascend.ascend950.dspark import Draft
+from hybridinfer.backends.vllm_ascend.ascend950.pages import Pages
+from hybridinfer.backends.vllm_ascend.ascend950.rank import RankTarget, _layout
 
 
 def main():

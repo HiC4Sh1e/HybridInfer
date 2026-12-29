@@ -446,7 +446,7 @@
 
 ## 8. 复现与数据
 
-- [主实验汇总](ds41-graph-matrix.csv)与[补充实验汇总](ds41-ablation.csv)。
+- [主实验汇总](data/ds41-graph-matrix.csv)与[补充实验汇总](data/ds41-ablation.csv)。
 - [主实验全量时间线](ds41-timeline.jsonl.gz)与[补充实验全量时间线](ds41-ablation.jsonl.gz)包含全部请求及预热，使用下方报告命令可直接读取压缩文件恢复逐请求 CSV。
 - [模型与快照准备](DS41.md)、[算子版本](DS41-OPTIMIZED.md)、[分块接口](CHUNKED-PREFILL.md)及[筛选脚本](check_prefill_replays.py)。
 
@@ -456,9 +456,9 @@
 # 本文历史数据为每请求 64 个输出。当前命令按 1K 生成，请配套重新生成参考。
 export LENGTHS=6144,16384,65536,131072,262144,524288
 export REPS=3 STEPS=16 DS41_OUTPUT=1024 DS41_PREFILL_CHUNK=128
-DS41_STAGE=timeline RESULTS="$PWD/results/timeline" python -m hybridinfer.ds41_bench
-DS41_STAGE=graphcheck RESULTS="$PWD/results/ablation" python -m hybridinfer.ds41_bench
-python -m hybridinfer.ds41_timeline_report results/timeline/observations.jsonl results/report   --ablation results/ablation/observations.jsonl
+DS41_STAGE=timeline RESULTS="$PWD/results/timeline" python -m hybridinfer.experiments.ds41_bench
+DS41_STAGE=graphcheck RESULTS="$PWD/results/ablation" python -m hybridinfer.experiments.ds41_bench
+python -m hybridinfer.experiments.ds41_timeline_report results/timeline/observations.jsonl results/report   --ablation results/ablation/observations.jsonl
 PYTHONPATH="$PWD:$PWD/../HybridRSI:$PYTHONPATH" python benchmarks/check_prefill_replays.py   results/timeline/observations.jsonl results/report/screen.json
 ```
 

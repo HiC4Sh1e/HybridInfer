@@ -8,9 +8,9 @@ from unittest.mock import patch
 import torch
 import triton
 
-from hybridinfer.backends.vllm_ascend.options import engine_options
-from hybridinfer.backends.vllm_ascend.rank import _layout, _copy_block
-from hybridinfer.backends.vllm_ascend.pages import Pages
+from hybridinfer.backends.vllm_ascend.ascend950.options import engine_options
+from hybridinfer.backends.vllm_ascend.ascend950.rank import _layout, _copy_block
+from hybridinfer.backends.vllm_ascend.ascend950.pages import Pages
 
 
 def register_caches(cfg):

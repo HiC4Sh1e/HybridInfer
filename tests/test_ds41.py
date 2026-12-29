@@ -7,9 +7,9 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from hybridinfer.ds41 import BASE, CAPACITY, PrefixKV, prefill, validate
-from hybridinfer.ds41_multi_bench import flags, prompts_for
-from hybridinfer.ds41_runtime import DeepSeekBatch, batch_plan, controls, single_plan
+from hybridinfer.backends.tpot41.ascend950.ds41 import BASE, CAPACITY, PrefixKV, prefill, validate
+from hybridinfer.experiments.ds41_multi_bench import flags, prompts_for
+from hybridinfer.backends.tpot41.ascend950.ds41_runtime import DeepSeekBatch, batch_plan, controls, single_plan
 
 
 def engine():
@@ -101,7 +101,7 @@ class TestPrefix(unittest.TestCase):
         self.assertEqual(w.starts[0][1].item(), 6)
 
     def test_prefill_chunk_budget_and_continuation(self):
-        from hybridinfer.ds41_runtime import create
+        from hybridinfer.backends.tpot41.ascend950.ds41_runtime import create
         for n in (None, False, 0, -128, 63, 255, 128.0):
             with self.assertRaisesRegex(ValueError, "prefill_chunk"):
                 create(dict(model_dir="fake", prefill_chunk=n))
@@ -133,7 +133,7 @@ class TestPrefix(unittest.TestCase):
             self.assertEqual(load.call_count, 3)
         prompts = [p + [j + 1] * (64 + j % 2) for j, p in enumerate(prefixes)]
         events = []
-        with patch("hybridinfer.ds41_runtime.copy_prefix") as copy:
+        with patch("hybridinfer.backends.tpot41.ascend950.ds41_runtime.copy_prefix") as copy:
             list(w.prepare_chunks(prompts, observer=lambda *args: events.append(args)))
             copy.assert_not_called()
         self.assertEqual([j for k, j, _ in events if k == "ready"], [3, 2, 1, 0])
@@ -172,7 +172,7 @@ class TestPrefix(unittest.TestCase):
         w = self._chunk_worker(2)
         w.starts = [(BASE+6144, None, {}, []), (BASE+524288, None, {}, [])]
         w.prepared_generation = w.cache.generation
-        with patch("hybridinfer.ds41_runtime._restore_rings"):
+        with patch("hybridinfer.backends.tpot41.ascend950.ds41_runtime._restore_rings"):
             self.assertIs(w.reset(),w.graphs[2,"both"])
             w.graphs[2,"both_v11"] = object()
             self.assertIs(w.reset(),w.graphs[2,"both_v11"])
@@ -218,7 +218,7 @@ class TestPrefix(unittest.TestCase):
         self.assertFalse(packets)
 
     def test_graph_chunk_selection(self):
-        from hybridinfer.ds41_runtime import create
+        from hybridinfer.backends.tpot41.ascend950.ds41_runtime import create
         for width in (0, -1, 32, 63, 64, 256, 128.0, True):
             with self.assertRaisesRegex(ValueError, "prefill_chunk"):
                 create(dict(model_dir="fake", prefill_chunk=width, prefill_graph=True))
@@ -228,8 +228,8 @@ class TestPrefix(unittest.TestCase):
     def test_explicit_mixed_index_plan(self):
         w = self._chunk_worker(2)
         w.resident = ()
-        with patch("hybridinfer.ds41_runtime._capture") as capture, \
-                patch("hybridinfer.ds41_runtime.set_plan") as restore:
+        with patch("hybridinfer.backends.tpot41.ascend950.ds41_runtime._capture") as capture, \
+                patch("hybridinfer.backends.tpot41.ascend950.ds41_runtime.set_plan") as restore:
             label = w.capture_index_plan(("v13", "v11"))
             self.assertEqual(label, w.capture_index_plan(("v13", "v11")))
             capture.assert_called_once_with(w.lanes, ("v13","v11"), False, "both")
@@ -260,25 +260,25 @@ class TestPrefix(unittest.TestCase):
         self.assertEqual(batch_plan([6144, 16384], "moe"), "moe")
 
     def test_known_sequence_rejects_shared_corruption(self):
-        from hybridinfer.ds41_guard import check_reference
+        from hybridinfer.experiments.ds41_guard import check_reference
         pk = np.zeros((2, 1, 10), dtype="<i8")
         pk.view("<i4")[:, :, 1] = 6
         starts = [(7168, torch.tensor([35]), None, None)]
-        with patch("hybridinfer.ds41_guard._agree", lambda e, fail: fail):
+        with patch("hybridinfer.experiments.ds41_guard._agree", lambda e, fail: fail):
             with self.assertRaisesRegex(RuntimeError, "known repeat"):
                 check_reference(None, pk, starts)
             pk[:, 0, 4:] = np.resize([406, 345, 420, 334], (2, 6))
             check_reference(None, pk, starts)
 
-    @patch("hybridinfer.ds41_runtime.DeepSeekBatch")
-    @patch("hybridinfer.ds41_runtime.capture_single")
-    @patch("hybridinfer.ds41_runtime.model_identity", return_value="test")
-    @patch("hybridinfer.ds41_runtime.open_engine")
-    @patch("hybridinfer.ds41_pages.attach")
-    @patch("hybridinfer.ds41._capture")
-    @patch("hybridinfer.ds41_runtime.set_plan")
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41_runtime.DeepSeekBatch")
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41_runtime.capture_single")
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41_runtime.model_identity", return_value="test")
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41_runtime.open_engine")
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41_pages.attach")
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41._capture")
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41_runtime.set_plan")
     def test_optimized_factory(self, plan, single, attach, open_engine, identity, capture, worker):
-        from hybridinfer.ds41_runtime import create
+        from hybridinfer.backends.tpot41.ascend950.ds41_runtime import create
         e = open_engine.return_value
         e.normal_attn.lib = NS(ag_run_normal_tiles=True)
         e.target_moe.lib = NS(project_ffn_tp8_batch_bf16=True)
@@ -289,6 +289,18 @@ class TestPrefix(unittest.TestCase):
         self.assertEqual(capture.call_args.kwargs["variants"], ("v11", "v14"))
         self.assertEqual(worker.call_args.kwargs["fusion"], "adaptive")
         self.assertEqual(worker.call_args.kwargs["batch_prefill"], "serial")
+        e.normal_attn.lib.ag_run_normal_overlap = True
+        e.target_moe.lib.project_ffn_tp8_dual = True
+        e.indexed_attn.lib = NS(ds41_local_allow_rows=lambda: 2,
+                                ds41_index_select_workers=lambda: 30)
+        create(dict(model_dir="fake"))
+        self.assertEqual(capture.call_args.kwargs["variants"], ("v11", "v14", "v19"))
+        self.assertEqual(worker.call_args.kwargs["batch_kernel"], "flow_wire")
+        self.assertEqual(worker.call_args.kwargs["batch_long_index"], "v19")
+        create(dict(model_dir="fake", variants=("v11",), batch_kernel="stock", batch_long_index="v11"))
+        self.assertEqual(capture.call_args.kwargs["variants"], ("v11",))
+        self.assertEqual(worker.call_args.kwargs["batch_kernel"], "stock")
+        self.assertEqual(worker.call_args.kwargs["batch_long_index"], "v11")
         for obsolete in ("strict", "paired"):
             with self.assertWarnsRegex(UserWarning, "B=1"):
                 create(dict(model_dir="fake", batch_prefill=obsolete))
@@ -360,7 +372,7 @@ class TestPrefix(unittest.TestCase):
         self.assertEqual(c.admit([1, 2, 8, 8])[1], 0)
         self.assertFalse(c.tokens)
 
-    @patch("hybridinfer.ds41.sync", lambda: None)
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41.sync", lambda: None)
     def test_disk_identity_rank_and_occupied_rows(self):
         c = PrefixKV(engine(), "v1")
         ids = [9, 2, 4, 5]
@@ -380,10 +392,10 @@ class TestPrefix(unittest.TestCase):
             self.assertEqual(e.model.layers[0].attn.kv[0, 514, 0], 0)
             self.assertEqual(e.model.hash.history[0], BASE+4)
 
-    @patch("hybridinfer.ds41_runtime.set_plan")
-    @patch("hybridinfer.ds41_runtime.fork_lane", side_effect=lambda e: engine())
-    @patch("hybridinfer.ds41_runtime._capture")
-    @patch("hybridinfer.ds41_runtime._restore_rings")
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41_runtime.set_plan")
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41_runtime.fork_lane", side_effect=lambda e: engine())
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41_runtime._capture")
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41_runtime._restore_rings")
     def test_adaptive_graphs_and_explicit_reference(self, restore, capture, fork, plan):
         e = engine()
         capture.side_effect = lambda lanes, mode, shared, fusion="none": (mode, shared, fusion)

@@ -1,5 +1,5 @@
 """Out-of-band TP8 stage timing. Events include stream idle time and host dispatch gaps."""
-from hybridinfer.benchmark_lengths import MIN_OUTPUT
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT
 from contextlib import ExitStack
 from functools import wraps
 from time import perf_counter_ns

@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 
 import torch
 
-from hybridinfer.ds41_slots import copy_prefix, fork_lane
+from hybridinfer.backends.tpot41.ascend950.ds41_slots import copy_prefix, fork_lane
 
 
 def _buffers(fields):

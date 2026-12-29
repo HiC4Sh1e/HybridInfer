@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from hybridinfer.models.ds41 import BASE, digest
-from hybridinfer.benchmark_lengths import MIN_OUTPUT, repeat_reference
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT, repeat_reference
 
 
 def stock_input(model_dir, tpot41, length):

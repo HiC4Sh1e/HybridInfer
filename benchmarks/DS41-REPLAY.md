@@ -98,7 +98,7 @@
 
 随后用逐 token 解码单独重建分叉前 11 枚输出，排除历史投机回退残留。对专用和普通 T=6 分别执行原候选、相同候选复跑和替换未来候选。相同候选复跑时观测点的首行未发现差异。替换候选时，专用路径 11 个层或层组观测点、普通路径 40 个逐层观测点均从 L1 首次发现首行差异，L0 保持一致。专用前向这次首行选词没有翻转，普通前向仍翻转。原始日志仅含摘要及差值，不含词表分数或隐状态。
 
-[逐模块对照](ds41-direct-six.probes.jsonl.gz)进一步比较普通前向的 L0 至 L2。第 0 卡的 L0、L1 Engram 输入、查表结果、Engram 输出、L1 Attention 输入和输出，以及 L1 MoE 输入的首行均一致。首个可见差异是 L1 MoE 输出，最大绝对差 0.0009765625。传至 L2 时，Attention 输入的最大差为 0.001953125，输出差扩大到 0.0546875。这里的“首次”仅针对已记录的张量。检查点之间的算子仍需额外实验。
+[逐模块对照](data/ds41-direct-six.probes.jsonl.gz)进一步比较普通前向的 L0 至 L2。第 0 卡的 L0、L1 Engram 输入、查表结果、Engram 输出、L1 Attention 输入和输出，以及 L1 MoE 输入的首行均一致。首个可见差异是 L1 MoE 输出，最大绝对差 0.0009765625。传至 L2 时，Attention 输入的最大差为 0.001953125，输出差扩大到 0.0546875。这里的“首次”仅针对已记录的张量。检查点之间的算子仍需额外实验。
 
 ### 拆开 L1 路由与专家计算
 
@@ -115,13 +115,13 @@
 
 **差异在跨卡归约前已经出现。** 首个已定位的边界是本地路由专家的批量计算。当前证据没有区分内核内部的分组、量化和累加顺序。另用普通目标网络逐行调用同一套 FP4 MoE，保留原六行注意力。在这个重建的分叉位置，改变未来候选后，40 层首行观测值均不再变化，选词也与贪心一致。该替换仅在诊断代码内短时生效，未启用到服务或计时请求中。
 
-[分解记录](ds41-moe-probe.probes.jsonl.gz)附带一次独立冷启动的 6K [配对复测](ds41-moe-probe.jsonl.gz)和[分阶段采样](ds41-moe-probe.stages.jsonl.gz)。整轮图和提交图 TPOT 分别为 1.0073 和 0.8757 ms，降幅 13.06%。该次复测未与六档主实验合并。
+[分解记录](data/ds41-moe-probe.probes.jsonl.gz)附带一次独立冷启动的 6K [配对复测](data/ds41-moe-probe.jsonl.gz)和[分阶段采样](data/ds41-moe-probe.stages.jsonl.gz)。整轮图和提交图 TPOT 分别为 1.0073 和 0.8757 ms，降幅 13.06%。该次复测未与六档主实验合并。
 
 ### 完整输出复核
 
 最后重新启动进程，用同样的两个后缀，从头生成各 32 枚输出。保持三层草稿和目标的六行注意力，禁止目标专用解码和图重放，只在普通目标 T=6 验证时把 MoE 的六行分别调用。两条结果均逐 token 等于贪心。英文后缀的原始接受率由 43.64% 变为 31.67%，中文保持 57.50%。这是针对两条输入的诊断性对照，不构成快速路径的通用精度修复。下一轮应优先检查 FP4 路由专家在不同分组下的量化尺度和累加顺序，再测更多自然提示。
 
-[完整输出摘要与逐轮结果](ds41-row-check.probes.jsonl.gz)和[独立冷启动对照](ds41-row-check.jsonl.gz)、[分阶段计时](ds41-row-check.stages.jsonl.gz)分开保存。复测中正常整轮图与提交图分别为 1.0689 和 0.9117 ms。逐行诊断只在额外请求中运行，无对应性能结论。可在 6K 配对命令上添加 `--check-alternate --isolate-target` 获取此对照。选用普通贪心请求即可规避当前已知的投机分叉。
+[完整输出摘要与逐轮结果](data/ds41-row-check.probes.jsonl.gz)和[独立冷启动对照](data/ds41-row-check.jsonl.gz)、[分阶段计时](data/ds41-row-check.stages.jsonl.gz)分开保存。复测中正常整轮图与提交图分别为 1.0689 和 0.9117 ms。逐行诊断只在额外请求中运行，无对应性能结论。可在 6K 配对命令上添加 `--check-alternate --isolate-target` 获取此对照。选用普通贪心请求即可规避当前已知的投机分叉。
 
 ## 独立贪心和普通 DSpark 的六档结果
 
@@ -136,7 +136,7 @@
 | 256K | 161.615 | 9.534 | 9.578 | 213.20 | 55.50 |
 | 512K | 167.683 | 9.769 | 9.669 | 208.89 | 57.17 |
 
-[六档原始日志](ds41-direct-six.jsonl.gz)同时收录两组原生结果。命令 `python -m benchmarks.ds41_compare_report benchmarks/ds41-direct-six.jsonl.gz` 可重算全部 30 行，包括吞吐、内存、平均包间隔和 ITL。逐层检查数据单独保存在[后缀探针](ds41-direct-six.probes.jsonl.gz)。
+[六档原始日志](data/ds41-direct-six.jsonl.gz)同时收录两组原生结果。命令 `python -m benchmarks.ds41_compare_report benchmarks/data/ds41-direct-six.jsonl.gz` 可重算全部 30 行，包括吞吐、内存、平均包间隔和 ITL。逐层检查数据单独保存在[后缀探针](data/ds41-direct-six.probes.jsonl.gz)。
 
 ## 执行时间线
 
@@ -161,9 +161,9 @@
 
 | 配对实验 | 含预热和回退 | 计时外分阶段采样 | 不同后缀 |
 |---|---|---|---|
-| 输出头图、整轮图 | [主记录](ds41-round.jsonl.gz) | [时间](ds41-round.stages.jsonl.gz) | [变体](ds41-round.probes.jsonl.gz) |
-| 整轮图、提交图 | [主记录](ds41-context.jsonl.gz) | [时间](ds41-context.stages.jsonl.gz) | [变体和分数](ds41-context.probes.jsonl.gz) |
-| 输出头图、两张图 | [主记录](ds41-split.jsonl.gz) | [时间](ds41-split.stages.jsonl.gz) | [变体和层差异](ds41-split.probes.jsonl.gz) |
+| 输出头图、整轮图 | [主记录](data/ds41-round.jsonl.gz) | [时间](data/ds41-round.stages.jsonl.gz) | [变体](data/ds41-round.probes.jsonl.gz) |
+| 整轮图、提交图 | [主记录](data/ds41-context.jsonl.gz) | [时间](data/ds41-context.stages.jsonl.gz) | [变体和分数](data/ds41-context.probes.jsonl.gz) |
+| 输出头图、两张图 | [主记录](data/ds41-split.jsonl.gz) | [时间](data/ds41-split.stages.jsonl.gz) | [变体和层差异](data/ds41-split.probes.jsonl.gz) |
 
 在 HybridInfer 根目录运行。HybridRSI 位于同级目录，只用于离线评估。以下命令从原始逐包记录和独立纯 TP8 摘要计算结果。输出的 `repeat_screen_passed` 仅指重复序列性能及输出验证，`greedy_parity` 表示两条变体是否都与贪心一致。这三组的前者均为真，后者均为假。
 

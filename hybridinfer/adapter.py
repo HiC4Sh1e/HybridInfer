@@ -30,6 +30,6 @@ def create(config: dict):
         raise ValueError("graph requires an Ascend NPU")
     engine = Adapter(cfg, packed_decode=packed)
     if graph:
-        from .backends.ascend_graph import enable_graph
+        from .hardware.ascend950 import enable_graph
         enable_graph(engine)
     return engine

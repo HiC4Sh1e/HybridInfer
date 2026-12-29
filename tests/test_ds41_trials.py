@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 class TrialOptionsTests(unittest.TestCase):
     def test_disabled_prefill_options_fail_before_worker_launch(self):
-        from hybridinfer.ds41_bench import launch
-        from hybridinfer.ds41_trials import trial_options
+        from hybridinfer.experiments.ds41_bench import launch
+        from hybridinfer.experiments.ds41_trials import trial_options
         for name in ("prefill", "strict", "paired", "grouped"):
             with patch.dict(os.environ, DS41_STAGE="trial", DS41_OPTIONS="smoke," + name):
                 with self.assertRaisesRegex(ValueError, "B=1"):
@@ -20,7 +20,7 @@ class TrialOptionsTests(unittest.TestCase):
 @unittest.skipUnless(find_spec("hybridrsi"), "requires HybridRSI offline analysis")
 class TrialTests(unittest.TestCase):
     def setUp(self):
-        from hybridinfer.ds41_trial_report import LENGTHS, matrix
+        from hybridinfer.experiments.ds41_trial_report import LENGTHS, matrix
         self.select = matrix
         self.rows = []
         self.prefill = []

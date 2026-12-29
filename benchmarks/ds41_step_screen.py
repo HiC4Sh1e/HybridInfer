@@ -16,7 +16,7 @@ def read(path):
     return list(map(json.loads, (gzip.decompress(raw) if path.suffix == ".gz" else raw).splitlines()))
 
 
-from hybridinfer.benchmark_lengths import measured_length, rejection_schedule
+from hybridinfer.experiments.benchmark_lengths import measured_length, rejection_schedule
 
 
 def validated_pairs(rows, lengths, repeats, reference):
@@ -250,7 +250,7 @@ def screen(path, lengths, repeats, baseline, *, include_diagnostics=False, stock
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("log", type=Path)
-    cli.add_argument("--baseline", type=Path, default=Path(__file__).with_name("ds41-direct.jsonl.gz"))
+    cli.add_argument("--baseline", type=Path, default=Path(__file__).parent / "data" / "ds41-direct.jsonl.gz")
     cli.add_argument("--lengths", type=int, nargs="+", default=[6144, 16384, 65536, 131072, 262144, 524288])
     cli.add_argument("--repeats", type=int, default=5)
     cli.add_argument("--stock", type=Path, help="require both stock vLLM answers in addition to performance")

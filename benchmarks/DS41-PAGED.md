@@ -233,13 +233,13 @@
 | 512K | private2 | 476.78 | 1.06989 | 117.57 | 12864.0 | 4676.2 | 6.146 | 6.160 |
 | 512K | p2repeat | 478.78 | 1.08362 | 116.96 | 1748.0 | 3727.2 | 6.168 | 6.194 |
 
-![补测各场景正式请求平均时间线](ds41-pages-sweep.svg)
+![补测各场景正式请求平均时间线](data/ds41-pages-sweep.svg)
 
-[补测全量记录](ds41-pages-sweep.jsonl.gz)和[补测 60 组对比](ds41-pages-sweep.csv)可分别复查每个包和每组均值。设备侧复现需另行分配八卡，保持同一模型及缓存目录。离线从 HybridInfer 根目录复算时使用与主实验相同的 HybridRSI 路径。
+[补测全量记录](data/ds41-pages-sweep.jsonl.gz)和[补测 60 组对比](data/ds41-pages-sweep.csv)可分别复查每个包和每组均值。设备侧复现需另行分配八卡，保持同一模型及缓存目录。离线从 HybridInfer 根目录复算时使用与主实验相同的 HybridRSI 路径。
 
 ```bash
-LENGTHS=6144,65536,524288 REPS=5 STEPS=12 DS41_STAGE=page_sweep DS41_PREFILL_CHUNK=128 RESULTS="$PWD/results/sweep" python -m hybridinfer.ds41_bench
-python benchmarks/check_page_sweep.py benchmarks/ds41-pages-sweep.jsonl.gz benchmarks/ds41-timeline.jsonl.gz results/sweep-report
+LENGTHS=6144,65536,524288 REPS=5 STEPS=12 DS41_STAGE=page_sweep DS41_PREFILL_CHUNK=128 RESULTS="$PWD/results/sweep" python -m hybridinfer.experiments.ds41_bench
+python benchmarks/check_page_sweep.py benchmarks/data/ds41-pages-sweep.jsonl.gz benchmarks/ds41-timeline.jsonl.gz results/sweep-report
 ```
 
 ## 7. 全部正式场景
@@ -282,15 +282,15 @@ python benchmarks/check_page_sweep.py benchmarks/ds41-pages-sweep.jsonl.gz bench
 # 本文历史数据为每请求 64 个输出。当前命令按 1K 生成，请配套重新生成参考。
 export LENGTHS=6144,16384,65536,131072,262144,524288
 export STEPS=8 REPS=3 DS41_STAGE=pages DS41_PROBE=0 DS41_PREFILL_CHUNK=128 DS41_OUTPUT=1024
-RESULTS="$PWD/results/pages" python -m hybridinfer.ds41_bench
+RESULTS="$PWD/results/pages" python -m hybridinfer.experiments.ds41_bench
 ```
 
 离线复算使用旁边的 [HybridRSI](https://github.com/HiC4Sh1e/HybridRSI/tree/9661437854ef63bc9d54634ecc135a907ba46904)。以下命令读取已归档的脱敏事件。复算新实验时可将输入替换为 results/pages/observations.jsonl。时间线只需要 Python 3.10 或以上版本。
 
 ```bash
 export PYTHONPATH="$PWD:$PWD/../HybridRSI:$PYTHONPATH"
-python -m hybridrsi timeline benchmarks/ds41-pages.jsonl.gz --baseline contiguous --out results/report
-python benchmarks/check_page_replays.py benchmarks/ds41-pages.jsonl.gz results/report --previous benchmarks/ds41-timeline.jsonl.gz
+python -m hybridrsi timeline benchmarks/data/ds41-pages.jsonl.gz --baseline contiguous --out results/report
+python benchmarks/check_page_replays.py benchmarks/data/ds41-pages.jsonl.gz results/report --previous benchmarks/ds41-timeline.jsonl.gz
 ```
 
-[原始事件](ds41-pages.jsonl.gz)带计时、槽位、散列、投机提交数、页计数和预热记录。[纯解码四组对比](ds41-pages.csv)同时保留首包及第 2 至第 8 包的派生指标。验收程序检查完整性并写出 comparison.csv、memory.csv 和 gates.json。任何输出、状态、历史参考或回放不一致都会在写出结果后返回失败。
+[原始事件](data/ds41-pages.jsonl.gz)带计时、槽位、散列、投机提交数、页计数和预热记录。[纯解码四组对比](data/ds41-pages.csv)同时保留首包及第 2 至第 8 包的派生指标。验收程序检查完整性并写出 comparison.csv、memory.csv 和 gates.json。任何输出、状态、历史参考或回放不一致都会在写出结果后返回失败。

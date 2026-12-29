@@ -1,0 +1,8 @@
+[submodule "third_party/tpot41"]
+	path = third_party/tpot41
+	url = https://github.com/HiC4Sh1e/tpot41.git
+	branch = release/hybridinfer-4op
+[submodule "third_party/tpot41-batch"]
+	path = third_party/tpot41-batch
+	url = https://github.com/HiC4Sh1e/tpot41.git
+	branch = release/hybridinfer-batch

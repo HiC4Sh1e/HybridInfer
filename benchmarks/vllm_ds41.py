@@ -8,7 +8,7 @@ from hybridinfer import create
 from hybridinfer.models.ds41 import BASE, digest
 
 
-from hybridinfer.benchmark_lengths import MIN_OUTPUT, prefix_hashes
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT, prefix_hashes
 if __package__:
     from .ds41_inputs import alternate_suffixes, comparison_input
 else:
@@ -41,7 +41,7 @@ def main():
     if a.repeats < 1:
         parser.error("--repeats must be positive")
     ids, gold = comparison_input(a.model_dir, a.tpot41, a.length)
-    config = dict(model="ds41", backend="vllm_ascend", model_dir=str(a.model_dir),
+    config = dict(model="ds41", backend="vllm-ascend", mode="engine", model_dir=str(a.model_dir),
                   max_seq_len=max(16384, len(ids)+4096), prefill_chunk=a.prefill_chunk,
                   enable_prefix_caching=a.enable_prefix_caching, trust_remote_code=a.trust_remote_code)
 

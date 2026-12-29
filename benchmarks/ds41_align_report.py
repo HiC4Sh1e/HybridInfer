@@ -18,7 +18,7 @@ def quality(stock, samples):
 
 def report(path, stock):
     from hybridrsi.experiment import evaluate_replays
-    from hybridinfer.benchmark_lengths import measured_length
+    from hybridinfer.experiments.benchmark_lengths import measured_length
     rows, ref = load(path), load(stock)
     for backend, data in (("direct", rows), ("vllm", ref)):
         if (data[0]["event"] != "loaded" or data[-1]["event"] != "completed"
@@ -30,7 +30,7 @@ def report(path, stock):
     arms, repeats = head["arms"], head["repeats"]
     if len(arms) < 2 or head["primary"] not in arms or "clean" in arms:
         raise ValueError("need a resident control and candidate graph")
-    frozen = load(Path(__file__).with_name("ds41-stock-repeat.jsonl.gz"))
+    frozen = load(Path(__file__).parent / "data" / "ds41-stock-repeat.jsonl.gz")
     def get_probes(src):
         probes = [r for r in src if r["event"] == "prompt_probe"]
         if [r["suffix"] for r in probes] != [119,93] or any(r["cached_tokens"] != 7040 for r in probes):

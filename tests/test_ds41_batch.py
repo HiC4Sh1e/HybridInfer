@@ -5,7 +5,7 @@ import unittest
 
 import torch
 
-from hybridinfer.ds41_batch import _DraftEmbedding, batch_step, prepare_batch
+from hybridinfer.backends.tpot41.ascend950.ds41_batch import _DraftEmbedding, batch_step, prepare_batch
 
 
 D = 16

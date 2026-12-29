@@ -5,15 +5,15 @@ import unittest
 
 import torch
 
-from hybridinfer.backends.vllm_ascend.heads import winners
-from hybridinfer.backends.vllm_ascend.pages import Group, Pages
+from hybridinfer.backends.vllm_ascend.ascend950.heads import winners
+from hybridinfer.backends.vllm_ascend.ascend950.pages import Group, Pages
 
 
 @unittest.skipUnless(os.getenv("TRITON_INTERPRET") == "1" and importlib.util.find_spec("triton"),
                      "optional Triton CPU interpreter")
 class RoundIO(unittest.TestCase):
     def test_rank_tile_tie(self):
-        from hybridinfer.backends.vllm_ascend.triton_round import select
+        from hybridinfer.backends.vllm_ascend.ascend950.triton_round import select
         rng = torch.Generator().manual_seed(42)
         pairs = torch.randn(8, 6, 8, 2, generator=rng)
         pairs[..., 1] = torch.randint(16160, (8, 6, 8), generator=rng)
@@ -22,7 +22,7 @@ class RoundIO(unittest.TestCase):
         self.assertEqual(select(pairs).tolist(), winners(pairs).tolist())
 
     def test_triton_slot_rows_cross_page_and_ring(self):
-        from hybridinfer.backends.vllm_ascend.triton_round import prepare
+        from hybridinfer.backends.vllm_ascend.ascend950.triton_round import prepare
         pages = Pages([Group(128, 64), Group(64, 128, reach=512), Group(1,1,True)], 300, 8192, "cpu",
                       lambda ids: None, max_step=1024)
         with pages.reserve(7342):

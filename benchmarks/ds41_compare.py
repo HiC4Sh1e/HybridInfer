@@ -12,8 +12,8 @@ import torch
 import torch.distributed as dist
 
 from hybridinfer import create
-from hybridinfer.benchmark_lengths import MIN_OUTPUT, rejection_schedule
-from hybridinfer.backends.ascend950.tpot41_profiles import PROFILES
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT, rejection_schedule
+from hybridinfer.backends.tpot41.ascend950.tpot41_profiles import PROFILES
 from hybridinfer.models.ds41 import BASE, digest
 from hybridinfer.core.timing import delivery_stats, round_timing
 if __package__:
@@ -42,15 +42,16 @@ def memory():
 def ranks(args):
     if args.backend == "direct":
         from vllm_ds41_rank import distributed_rank
-        from hybridinfer.backends.vllm_ascend.options import engine_options
+        from hybridinfer.backends.vllm_ascend.ascend950.options import engine_options
         settings = engine_options(dict(model_dir=args.model_dir, prefill_chunk=args.chunk,
                                        max_seq_len=max(16384, max(args.lengths)+BASE+MIN_OUTPUT+16),
                                        trust_remote_code=args.trust_remote_code))
         with distributed_rank(settings) as cfg:
-            yield dict(backend="vllm_ascend_model", vllm_config=cfg, kv_bytes=args.kv_gib << 30,
+            yield dict(backend="vllm-ascend", mode="direct", vllm_config=cfg, kv_bytes=args.kv_gib << 30,
                        dspark=args.dspark, paired_engram=args.paired_engram, pinned_round=args.pinned_round,
                        compiled_prefill=args.compiled_prefill, fused_round_io=args.fused_round_io)
     else:
+        os.environ["TPOT41_ROOT"] = str(args.tpot41.resolve())
         sys.path.insert(0, str(args.tpot41))
         if "LOCAL_RANK" not in os.environ:
             from start import _discover_runtime_env
@@ -62,12 +63,12 @@ def ranks(args):
         dist.init_process_group("hccl")
         try:
             if args.tpot41_profile:
-                yield dict(backend="ascend950", model_dir=args.model_dir, max_slots=1, batch_sizes=(1,),
+                yield dict(backend="tpot41", mode="batch", model_dir=args.model_dir, max_slots=1, batch_sizes=(1,),
                            kv_mode="contiguous", prefill_graph=True, tpot41_profile=args.tpot41_profile,
                            max_seq_len=max(524288, max(args.lengths)+2048))
                 return
             tuned = args.backend == "ascend950"
-            yield dict(backend="ascend950", model_dir=args.model_dir, max_slots=1, batch_sizes=(1,),
+            yield dict(backend="tpot41", mode="batch", model_dir=args.model_dir, max_slots=1, batch_sizes=(1,),
                        prefill_graph=True, optimized=tuned, capture_reindex=False, fusion="none",
                        variants=("v11", "v14", "v19") if tuned else ())
         finally:
@@ -75,7 +76,7 @@ def ranks(args):
 
 
 def native_request(worker, request, *, on_first=None):
-    from hybridinfer.ds41_runtime import controls
+    from hybridinfer.backends.tpot41.ascend950.ds41_runtime import controls
     events = []
 
     def observer(tag, idx, data):

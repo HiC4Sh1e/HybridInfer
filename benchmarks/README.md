@@ -1,5 +1,10 @@
 # HybridInfer 基准与复现
 
+- [单请求四核、Gather 和 CP8](DS41-CP8.md) · [冷启动及草稿修复](DS41-COLD-REPLAY.md) · [独立原版](DS41-STOCK-1K.md)
+- [多批解码与通信](DS41-SCALE.md) · [页池](DS41-POOL.md) · [单请求预填组图](DS41-PREFILL-GRAPH.md)
+- [四组对照](DS41-FOUR-WAY.md) · [vLLM-Ascend 缓存一致性](DS41-CACHE-ALIGNMENT.md)
+- [历史观测和表格](data/)与各实验脚本分开存放。`ds41-timeline.jsonl.gz`、`ds41-ablation.jsonl.gz` 是 HybridRSI 时间线示例，保留原路径。历史文中的模式名、命令行对照标签和原始日志标记用于复现当时实验，现行服务参数见[后端指南](../docs/BACKENDS.md)。
+
 在仓库根目录执行。默认使用单线程 CPU、PyTorch 及固定种子 41 的两层 LocalDecoder，窗口 32，词表 256。每个提示都经过真实的分块预填与因果解码。长输入主要增加预填工作和主机侧前缀键长度。每一步注意力只访问滑窗内的 KV，因此这里的 512K 结果无法外推到全上下文注意力或 DeepSeek TP8。
 
 ## 输出长度约定
@@ -15,7 +20,7 @@
 
 ### CPU 覆盖验证
 
-[复核记录](cpu-1k.json)包含 55 个组合，共核对 214016 个输出，均与独立参考一致。使用 CPU LocalDecoder，仅验收调度、长度、缓存命中和统计逻辑。前三组均预热一次、正式测量一次。分块预填逐请求比对，未做性能测量。
+[复核记录](data/cpu-1k.json)包含 55 个组合，共核对 214016 个输出，均与独立参考一致。使用 CPU LocalDecoder，仅验收调度、长度、缓存命中和统计逻辑。前三组均预热一次、正式测量一次。分块预填逐请求比对，未做性能测量。
 
 | 输入 | 批量 | 组合数 | 正式核对 token 数 | 最低批加权命中率 |
 | --- | --- | ---: | ---: | ---: |
@@ -67,7 +72,7 @@ python -m hybridinfer.bench --case agentx --agentx ../upstream/AgentX/cases.json
 
 PyTorch 2.6.0+cpu、FP32、单线程，解码块长 1。每格 96 次计时。31 组共 11,424 个计时 token，连同首 token 共校验 11,781 个输出，全部与单请求参考相同。下表是一次本地运行的结果，包含调度抖动，未作跨机器或稳定加速结论。
 
-[重复序列原始报告](cpu-repeat.json) 中的 TPOT，单位为毫秒。
+[重复序列原始报告](data/cpu-repeat.json) 中的 TPOT，单位为毫秒。
 
 | 输入 | B1 | B2 | B4 | B8 |
 | --- | ---: | ---: | ---: | ---: |
@@ -78,7 +83,7 @@ PyTorch 2.6.0+cpu、FP32、单线程，解码块长 1。每格 96 次计时。31
 | 256K | 0.4186 | 0.4888 | 0.4230 | 0.4566 |
 | 512K | 0.4297 | 0.4211 | 0.4203 | 0.5133 |
 
-[AgentX 统计驱动样本](cpu-agentx.json) 按批次的时延与总吞吐。另见[中文短例报告](cpu-chinese.json)。
+[AgentX 统计驱动样本](data/cpu-agentx.json) 按批次的时延与总吞吐。另见[中文短例报告](data/cpu-chinese.json)。
 
 | 批量 | 命中率 | 首 token 毫秒 | TPOT 毫秒 | p95 毫秒 | 总 token/s |
 | --- | ---: | ---: | ---: | ---: | ---: |

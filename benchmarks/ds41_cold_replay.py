@@ -22,8 +22,9 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ds41_four_keys import (Session, LAYERS, LENGTHS, CAPACITY, probe, one_probe,
                             compare_shadow, reduce_max, group)
+from ds41_stock_1k import baseline_env
 from ds41_stock_1k import (BASE, VERSIONS, digest, alternate_suffixes, check_graph, comparison_input,
-                           flags, repeat_reference, request, sync, validate)
+                           repeat_reference, request, sync, validate)
 
 
 def first_diff(x, y):
@@ -660,7 +661,7 @@ def main():
     if a.output.exists() or (a.task=="stock" and max(a.lengths)>262144):
         p.error("a new log is required and 241bc55 stock is capped at 256K user inputs")
     sys.path.insert(0,str(a.tpot41))
-    os.environ.update(flags("four"))
+    os.environ.update(baseline_env("four"))
     os.environ.update(TPOT41_INDEX_KEYS="off",TPOT41_FUSE_TARGET_ROWS="0",TPOT41_INDEX_PREFILL="0")
     if "LOCAL_RANK" not in os.environ:
         from start import _discover_runtime_env

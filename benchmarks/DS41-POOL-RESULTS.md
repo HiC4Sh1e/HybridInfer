@@ -10,7 +10,7 @@
 
 ## 主实验的真实长输出
 
-每路输出 32,768 个 token。两种分配策略都在解码前映射预计的尾部，使用同一索引方案。TPOT 的正收益代表预申请组耗时更短。吞吐为整批端到端 token/s。更完整的解码吞吐和页计数见[长输出数据](ds41-pool-long.csv)。
+每路输出 32,768 个 token。两种分配策略都在解码前映射预计的尾部，使用同一索引方案。TPOT 的正收益代表预申请组耗时更短。吞吐为整批端到端 token/s。更完整的解码吞吐和页计数见[长输出数据](data/ds41-pool-long.csv)。
 
 | 批量 | 按需 TPOT（ms） | 预申请 TPOT（ms） | 收益 | 预申请 TTFT（ms） | 按需吞吐 | 预申请吞吐 | 预申请组最终绑定 MiB/卡 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -38,7 +38,7 @@
 
 ## 多路解码与共享布局
 
-下表为[纯回放数据](ds41-pool-replays.csv)的均值，单位 ms/token/路。前三列对照中只用调优后的索引策略。末列比较同一固定池内的基线和调优索引图。所有组使用相同输入和预填结果，回放结果不包含预填或安装快照的时间。
+下表为[纯回放数据](data/ds41-pool-replays.csv)的均值，单位 ms/token/路。前三列对照中只用调优后的索引策略。末列比较同一固定池内的基线和调优索引图。所有组使用相同输入和预填结果，回放结果不包含预填或安装快照的时间。
 
 | 输入与批量 | 按需共享 | 固定池共享 | 固定池独立 keys | 固定池共享的索引优化收益 |
 |---|---:|---:|---:|---:|
@@ -62,7 +62,7 @@
 
 第二次八卡启动直接调用 `create`，保留默认页池参数，同时开启 128 宽度的预填图并提供混合批次的长度档位。约 309.36 秒后服务就绪。每卡实际申请 298 页，其中 8 页保留系统前缀，290 页空闲。测得 rank 0 的物理页申请 API 累计 95.15 ms。服务中用相同初始化器尝试创建第二个全私有页池，要求每卡 25 GiB，rank 0 实际仅余 19.26 GiB。设备组按预期抛出 `MemoryError`，第二池没有保留页或映射。测试没有主动填满设备显存。
 
-单份 512K 输入的前缀直接复制到八槽，形成 700 个额外映射。`unpin()` 后只留 8 个物理页。随后换成混合前缀，B2、B4、B8 的自动图都匹配预期，64-token 输出通过独立 TP8 摘要比对。第二轮的 96 次回放也匹配主实验预测包。下表每个基准分别和逐槽图交替执行 7 对，单位为 ms/token/路。详见[服务复验数据](ds41-pool-service.csv)。
+单份 512K 输入的前缀直接复制到八槽，形成 700 个额外映射。`unpin()` 后只留 8 个物理页。随后换成混合前缀，B2、B4、B8 的自动图都匹配预期，64-token 输出通过独立 TP8 摘要比对。第二轮的 96 次回放也匹配主实验预测包。下表每个基准分别和逐槽图交替执行 7 对，单位为 ms/token/路。详见[服务复验数据](data/ds41-pool-service.csv)。
 
 | 混合批量 | 本地索引 `both` → 逐槽 | 收益 | 统一 `both_v11` → 逐槽 | 收益 |
 |---|---:|---:|---:|---:|
@@ -89,23 +89,23 @@
 
 ## 如何复核
 
-[主实验记录](ds41-pool.jsonl.gz)、[服务复验记录](ds41-pool-service.jsonl.gz)记录了输入和输出摘要、每轮回放延迟、长输出四分位进度、各槽结束位置和换页记录，不含用户请求原文与模型权重。离线复核使用同级目录内的 [HybridRSI](https://github.com/HiC4Sh1e/HybridRSI/tree/9661437854ef63bc9d54634ecc135a907ba46904) 与历史独立 TP8 参考。
+[主实验记录](data/ds41-pool.jsonl.gz)、[服务复验记录](data/ds41-pool-service.jsonl.gz)记录了输入和输出摘要、每轮回放延迟、长输出四分位进度、各槽结束位置和换页记录，不含用户请求原文与模型权重。离线复核使用同级目录内的 [HybridRSI](https://github.com/HiC4Sh1e/HybridRSI/tree/9661437854ef63bc9d54634ecc135a907ba46904) 与历史独立 TP8 参考。
 
 ```bash
 PYTHONPATH=../HybridRSI python benchmarks/check_pool.py \
-  benchmarks/ds41-pool.jsonl.gz --service benchmarks/ds41-pool-service.jsonl.gz \
+  benchmarks/data/ds41-pool.jsonl.gz --service benchmarks/data/ds41-pool-service.jsonl.gz \
   --output results/pool
 ```
 
-设备重跑前按[完整模型说明](DS41.md)准备好六档 `length - 128` 快照、`TPOT41_ROOT`、`DS41_MODEL`、`DS41_CACHE` 与已分配的八卡，先应用[索引补丁](../patches/tpot41-1m.patch)。每次使用新的输出目录，并在预约窗口内运行。
+设备重跑前按[完整模型说明](DS41.md)准备好六档 `length - 128` 快照、`TPOT41_ROOT`、`DS41_MODEL`、`DS41_CACHE` 与已分配的八卡，使用已集成索引扩容的[多批分支](https://github.com/HiC4Sh1e/tpot41/tree/4a145135e314c6e5d6e3f7791c70eb47380f2179)。每次使用新的输出目录，并在预约窗口内运行。
 
 ```bash
 export LENGTHS=6144,16384,65536,131072,262144,524288
 export DS41_BATCHES=1,2,4,8 DS41_PREFILL_CHUNK=128 DS41_PROBE=0
 export REPS=7 STEPS=24 DS41_OPTIONS=full
 mkdir -p results/pool-main results/pool-service
-RESULTS="$PWD/results/pool-main" DS41_STAGE=pool python -m hybridinfer.ds41_bench
-RESULTS="$PWD/results/pool-service" DS41_STAGE=pool_service python -m hybridinfer.ds41_bench
+RESULTS="$PWD/results/pool-main" DS41_STAGE=pool python -m hybridinfer.experiments.ds41_bench
+RESULTS="$PWD/results/pool-service" DS41_STAGE=pool_service python -m hybridinfer.experiments.ds41_bench
 ```
 
 主实验支持 `DS41_OPTIONS=short` 跳过 32K 长输出。服务复验仅在所有 rank 的实际可用空间都不足以再创建 25 GiB 页池时执行第二池拒绝试验。显存充足时会跳过该检查，离线复核脚本针对本轮完整证据要求存在拒绝记录。

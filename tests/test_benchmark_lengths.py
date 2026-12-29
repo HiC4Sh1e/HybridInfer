@@ -5,7 +5,7 @@ from unittest.mock import patch
 from benchmarks.ds41_four_way import metrics
 from benchmarks.ds41_stock_1k import flags, packet_cursor
 from benchmarks.ds41_stock_1k_report import audit_packets
-from hybridinfer.benchmark_lengths import (MIN_OUTPUT, checked_batch, ds41_capacity, ds41_output, measured_length,
+from hybridinfer.experiments.benchmark_lengths import (MIN_OUTPUT, checked_batch, ds41_capacity, ds41_output, measured_length,
                                            output_length, prefix_hashes, rejection_schedule, repeat_reference)
 from hybridinfer.models.ds41 import digest
 

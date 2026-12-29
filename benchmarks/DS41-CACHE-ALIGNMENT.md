@@ -2,7 +2,7 @@
 
 2026-12-25 · 第一部分在本轮设备采样前完成 · DeepSeek-V4.1-Flash-1017 · 950DT TP8 · B1
 
-本轮先检验原版能否给出可复现的参考，再比较直调版。以下第 1 至 5 节使用锁定版本的源代码和[上轮实验](DS41-FOUR-WAY.md)，后续测量独立记录。重复序列答对不能抵消非重复输入的误差。采样前 HybridRSI 已要求四组候选复查精度，本轮结束后[累计八组](ds41-gates.json)仍未满足逐枚一致的条件。
+本轮先检验原版能否给出可复现的参考，再比较直调版。以下第 1 至 5 节使用锁定版本的源代码和[上轮实验](DS41-FOUR-WAY.md)，后续测量独立记录。重复序列答对不能抵消非重复输入的误差。采样前 HybridRSI 已要求四组候选复查精度，本轮结束后[累计八组](data/ds41-gates.json)仍未满足逐枚一致的条件。
 
 **本轮结论**
 
@@ -14,7 +14,7 @@
 
 - **vLLM-Ascend-Stock** 使用 vLLM 0.35.0 的 V1 引擎、worker v2、原插件 [2fc94e5c3](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/worker/v2/model_runner.py)、原版调度器与自动前缀缓存（APC）。
 - **vLLM-Ascend-Direct** 复用同版模型、权重、分层描述符、Attention 构建器及算子。HybridInfer 负责 B1 请求、页表、图、验收与回滚。无需在 Direct 中嵌入 LLMEngine 或 ModelRunner。
-- 两个环境的 dsv41_kernels 目录已逐文件比对。指定主干缺少六个接口，采用[算子分支 208b2fce](https://github.com/linfeng-yuan/ascend-dsv41-kernels/blob/208b2fce96e35efc4bd0bccdf56547b6b6b9607a/src/dsv41_kernels/abi.py)和 [C2 与 ui32 兼容修正](../patches/dsv41-kernels-c2.patch)。直调旧版另带 [MX 回退](../patches/vllm-ascend-ds41-mx.patch)及[尾层条件修正](../patches/vllm-ascend-ds41-tail.patch)。前者只在六行、没有打包输入且缺少 tile_kernels 时走替代转换。后者限制单层执行器进入合并尾部的条件。代码存在不代表实测命中。未启用改变路由求和顺序的 FP4 实验补丁。
+- 两个环境的 dsv41_kernels 目录已逐文件比对。指定主干缺少六个接口，采用[算子分支 208b2fce](https://github.com/linfeng-yuan/ascend-dsv41-kernels/blob/208b2fce96e35efc4bd0bccdf56547b6b6b9607a/src/dsv41_kernels/abi.py)和 [C2 与 ui32 兼容修正](../tools/vllm_ascend/ascend950/dsv41-kernels-c2.patch)。直调旧版另带 [MX 回退](../tools/vllm_ascend/ascend950/vllm-ascend-ds41-mx.patch)及[尾层条件修正](../tools/vllm_ascend/ascend950/vllm-ascend-ds41-tail.patch)。前者只在六行、没有打包输入且缺少 tile_kernels 时走替代转换。后者限制单层执行器进入合并尾部的条件。代码存在不代表实测命中。未启用改变路由求和顺序的 FP4 实验补丁。
 - 固定 1,024 个系统位置和 6,144 个用户位置。首个重复请求形状为 7,168，后续完整页命中 7,040。英文、中文后缀分别为 119、93，输入长度 7,159、7,133。各输出 32 枚，逐位置比较 token 前缀摘要。英文与 TPOT41 的差异不影响两条 vLLM 路径的验收。投机接受数、草稿、延迟都单列。
 - 原版独立启动三次，首组英文和中文均复现。主参考摘要前十位是 `ae1dce05b2`、`e9ecde011f`。旧直调主表在第 21、5 枚首次不同。位置从 1 开始。不能在同一轮的多个参考中挑选与候选相同的答案。
 
@@ -25,7 +25,7 @@
 1. [BlockPool.reset_prefix_cache](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/core/block_pool.py#L875) 检查只剩空块占用，清空哈希索引、逐块移除哈希，并调用 [reset_cached_head](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/core/kv_cache_utils.py#L523)。后者只清除已缓存段的起点。这个过程不会重排整个空闲链，也没有重建一套 HBM 张量。
 2. [释放路径](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/core/block_pool.py#L849) 按是否可命中及驱逐优先级选择头插或尾插。再次命中同样的 token 数，不能据此断言块号、表内空洞、物理内容或层间共享都相同。[循环状态](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/core/single_type_kv_cache_manager.py#L1558) 每请求独占一块，不随 APC 共享。[Ascend 适配](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/core/single_type_kv_cache_manager.py) 要求新分配的环形块通知 worker 清零。页面清零也需遵循 V scale 布局。
 3. [cache_salt](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/core/kv_cache_utils.py#L699) 参与首块键，后续块沿键链隔离。给一组请求使用同一个新值能避免误命中旧条目，不能保证从未使用过这些物理块。测试时检查新域首条实际命中为零，随后均为 7,040。返回原域时再验证仍能命中旧前缀。额外的 reset 实验使用独立私有引擎，默认次数为零。
-4. [Direct 页表](../hybridinfer/backends/vllm_ascend/pages.py) 预留整个请求上界，按组分配，零号块留空。滑窗按最大分块和回看范围复用，固定前缀和活动尾部分开。旧 `pin` 仅算 7,040 个位置并复制 C2 尾部。`pin_pages` 算全 7,168 个位置，仅发布完整页，后续请求新建 C2 环。两者都没有执行第一次完整的 64-token 生成。
+4. [Direct 页表](../hybridinfer/backends/vllm_ascend/ascend950/pages.py) 预留整个请求上界，按组分配，零号块留空。滑窗按最大分块和回看范围复用，固定前缀和活动尾部分开。旧 `pin` 仅算 7,040 个位置并复制 C2 尾部。`pin_pages` 算全 7,168 个位置，仅发布完整页，后续请求新建 C2 环。两者都没有执行第一次完整的 64-token 生成。
 5. 新增 [prime](../hybridinfer/models/ds41_single.py) 让一次真实冷请求执行预填和完整解码，成功后仅发布闭合的输入页。切点在请求输入内部、128 对齐、兼容所有非环形组。尾部输入不超过 128，切点到最远投机写入不超过一块预填长度，防止滑窗覆盖仍需要的行。发布后下次请求只给出前缀句柄与新后缀。中途失败不发布。诊断脚本还可整体偏移物理地址或清零本次私有页，不清共享页。
 
 ### 怎样判别
@@ -46,17 +46,17 @@
 |---|---|---|---|
 | 预填 | 调度器逐块分配，V2 构造输入。默认可编译模型主干，按实际命中切后缀 | B1 逐块执行，显式构造 `BatchDescriptor` 时可编译主干 | 2,048 行分块是否相同，最后一段 1,024 或 896 行会不会改变 FP4 路由和舍入 |
 | Engram | [模型状态](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/engram/model_state.py#L286) 从设备历史取得回看窗口。图内设备查表，L1/L14 可联合投影 | 取已提交末三词倒序，图内复用联合投影，预填显式准备并退役查表结果 | 锚点之前三词、掩码、查表结果就绪事件 |
-| Attention 元数据 | [TargetDeviceMetadata](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/worker/device_metadata.py#L198) 收集独立生产任务，前向开始提交，消费者按阶段和组号等待，结束时汇合。符合条件时 [DecodeMetadataReplay](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency/runtime.py#L19) 复用绑定 | [RankTarget](../hybridinfer/backends/vllm_ascend/rank.py) 在整轮图中调用 `build_attn_metadata`。此前未接入该生产流和重放计划 | C2、滑窗、压缩索引、RoPE 和槽映射是否仍逐项执行，消费前是否完成 |
+| Attention 元数据 | [TargetDeviceMetadata](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/worker/device_metadata.py#L198) 收集独立生产任务，前向开始提交，消费者按阶段和组号等待，结束时汇合。符合条件时 [DecodeMetadataReplay](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency/runtime.py#L19) 复用绑定 | [RankTarget](../hybridinfer/backends/vllm_ascend/ascend950/rank.py) 在整轮图中调用 `build_attn_metadata`。此前未接入该生产流和重放计划 | C2、滑窗、压缩索引、RoPE 和槽映射是否仍逐项执行，消费前是否完成 |
 | 目标 T6 | [整段执行器](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency/executor.py#L48) 对单请求锚点和 5 个候选执行 40 层。分片 MXFP4 MoE、分组 Track F、C1 消费和 C2 压缩在布局满足时启用 | 同一执行器。元数据按全图构建，外层上下文曾用 NONE，独立整轮 NPUGraph 自行捕获 | 模型路径、分组描述符、实际发射任务与上下文标志 |
 | 索引 | [低时延 Attention](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency/attention.py#L226) 长图按块表列数、压缩率和角色选择 QLI CP8 | 也使用该判定，表宽取决于最大容量 | 固定 264,192 容量。6K 不满足上界至多 512 的短图条件。内核名中的 20l 不能证明进入短图 |
-| 头部与验收 | [try_tp8_sample](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency/spec_decode.py#L323) 读取延迟 MIX 尾部，使用 UB 共享内存选词、验收并更新计数。失败则走普通路径 | [分片输出头](../hybridinfer/backends/vllm_ascend/heads.py) 合并各卡局部最大值，保留六个目标预测。主机读取 11 个整数完成贪心验收 | 候选变动、同分选词、接受数和最终 token 逐级比较 |
-| 下一轮 T5 | [状态更新](https://github.com/linfeng-yuan/ascend-dsv41-kernels/blob/208b2fce96e35efc4bd0bccdf56547b6b6b9607a/src/dsv41_kernels/spec_decode/step_staging.py#L29) 写已接受的上下文，拒绝行用无效槽，设备生成下次锚点、位置及历史 | [整轮图](../hybridinfer/backends/vllm_ascend/steps.py) 先产生草稿，验证后可将六行草稿 KV 写入私有区，主机仅推进实际交付长度 | 拒绝时暂存内容不可见，下一轮重写，核对实际游标和首次不同的验证输入 |
+| 头部与验收 | [try_tp8_sample](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency/spec_decode.py#L323) 读取延迟 MIX 尾部，使用 UB 共享内存选词、验收并更新计数。失败则走普通路径 | [分片输出头](../hybridinfer/backends/vllm_ascend/ascend950/heads.py) 合并各卡局部最大值，保留六个目标预测。主机读取 11 个整数完成贪心验收 | 候选变动、同分选词、接受数和最终 token 逐级比较 |
+| 下一轮 T5 | [状态更新](https://github.com/linfeng-yuan/ascend-dsv41-kernels/blob/208b2fce96e35efc4bd0bccdf56547b6b6b9607a/src/dsv41_kernels/spec_decode/step_staging.py#L29) 写已接受的上下文，拒绝行用无效槽，设备生成下次锚点、位置及历史 | [整轮图](../hybridinfer/backends/vllm_ascend/ascend950/steps.py) 先产生草稿，验证后可将六行草稿 KV 写入私有区，主机仅推进实际交付长度 | 拒绝时暂存内容不可见，下一轮重写，核对实际游标和首次不同的验证输入 |
 
 这里 T5/T6 分别为五行草稿和六行验证，都是一个请求。Stock 的一轮通常以当前 T6 验证开始、以下次草稿准备结束。Direct 的一轮从本次 T5 开始、到本次 T6 及提交结束。逐轮比较时把草稿与其验证按锚点对应。前后各有一段边界工作，不能按同名图直接相减。
 
 ## 4. 采样前的性能证据
 
-下表为[上轮四组主表](ds41-four-way.json)的正式请求，单位 ms。首轮为首 token 之后的首次解码，ITL 包含首轮。每组五次，每次首 token 后 63 个实际输出、11 轮。投机都全接受，因此每轮平均 5.7273 枚，TPOT 等于 ITL 除以该数。
+下表为[上轮四组主表](data/ds41-four-way.json)的正式请求，单位 ms。首轮为首 token 之后的首次解码，ITL 包含首轮。每组五次，每次首 token 后 63 个实际输出、11 轮。投机都全接受，因此每轮平均 5.7273 枚，TPOT 等于 ITL 除以该数。
 
 | 输入 | 原版首轮 | 直调首轮 | 原版后十轮均值 | 直调后十轮均值 | 后十轮直调多耗时 | 原版 / 直调 ITL |
 |---|---:|---:|---:|---:|---:|---:|
@@ -68,7 +68,7 @@
 
 **五档直调后续轮次都更慢。** 6K、64K 和 128K 的平均 ITL 较低，主要来自首轮过渡更短。16K 和 256K 原始慢轮保留。原版按控制器交付，直调按 rank 0 交付。不能把 0.48 至 0.77 ms 的差额全部算作算子时间。
 
-[上一轮直调设备数据](ds41-heads-device.json)显示 6K 每轮任务跨度 4.167 ms，算子区间并集 3.908 ms，未覆盖 0.259 ms。其中 0.225 ms 位于下一次 `_prepare` 前。四类 Track F 任务累计约 3.066 ms。MQSMLA 元数据、打包槽构建、QLI 元数据分别约 62、43、35 µs。256K 的 CP8 索引从约 36 增至 94 µs，图前空档约 240 µs。不同流可并行，这些数字不可直接相加预测加速。
+[上一轮直调设备数据](data/ds41-heads-device.json)显示 6K 每轮任务跨度 4.167 ms，算子区间并集 3.908 ms，未覆盖 0.259 ms。其中 0.225 ms 位于下一次 `_prepare` 前。四类 Track F 任务累计约 3.066 ms。MQSMLA 元数据、打包槽构建、QLI 元数据分别约 62、43、35 µs。256K 的 CP8 索引从约 36 增至 94 µs，图前空档约 240 µs。不同流可并行，这些数字不可直接相加预测加速。
 
 ## 5. 验证顺序与启用条件
 
@@ -80,9 +80,9 @@
 
 ## 6. 缓存重建实验与正式参考
 
-[原版 56 个请求](ds41-cache-stock.jsonl.gz)和[直调 40 个请求](ds41-cache-direct.jsonl.gz)均在八卡上完整退出。原版总时长 491 s，其中启动 295.09 s。直调总时长 280 s，其中启动 85.89 s。总时长包括图编译、同步摘要、输入准备与退出，不能用作单次请求时延。原版每卡 37,297 块，直调 4 GiB 预算下每卡 9,279 块。两端容量 264,192、分块 2,048、13 个缓存组及各层归组相同。每个实验组依次运行六次重复请求、英文、中文。重复请求均通过 64 枚校验。每条热请求都实际命中 7,040 个位置。
+[原版 56 个请求](data/ds41-cache-stock.jsonl.gz)和[直调 40 个请求](data/ds41-cache-direct.jsonl.gz)均在八卡上完整退出。原版总时长 491 s，其中启动 295.09 s。直调总时长 280 s，其中启动 85.89 s。总时长包括图编译、同步摘要、输入准备与退出，不能用作单次请求时延。原版每卡 37,297 块，直调 4 GiB 预算下每卡 9,279 块。两端容量 264,192、分块 2,048、13 个缓存组及各层归组相同。每个实验组依次运行六次重复请求、英文、中文。重复请求均通过 64 枚校验。每条热请求都实际命中 7,040 个位置。
 
-下表的编号从 1 开始，括号内为输出摘要前十位。参考取[独立进程的首组答案](ds41-stock-repeat.jsonl.gz)。表内所有诊断都保留，未根据候选答案重新选择参考。轮数来自已完成的验证，最后一轮可只交付部分 token。
+下表的编号从 1 开始，括号内为输出摘要前十位。参考取[独立进程的首组答案](data/ds41-stock-repeat.jsonl.gz)。表内所有诊断都保留，未根据候选答案重新选择参考。轮数来自已完成的验证，最后一轮可只交付部分 token。
 
 | 后端与顺序 | 首条命中 | 英文首次差异 | 中文首次差异 | 英 / 中轮数 | 英 / 中草稿接受率 |
 |---|---:|---|---|---:|---:|
@@ -116,7 +116,7 @@
 | 追踪最早差异 | [CacheTrace](ds41_cache_trace.py) 在独立进程的前四层截取 Q、有效 Top-K、长度与 Attention 投影前输出。按 128 行记录摘要，索引还计算排序后的摘要，忽略有效长度之外的数据 | 找到首个不同的 128 行范围。不能从区间摘要推出首个不同元素或误差幅度 |
 | 基准图 `base` | 编译可变长预填。整轮图包含 T5、目标 T6、分片输出头与内联草稿 KV 提交。固定主机缓冲区，主机检验投机序列及提交边界 | 与原版采用相同冷请求顺序。与其他图共享同一组前缀，每个候选使用各自的重放对象 |
 | 生产流 `producer` | 在 T6 建表用原版 `TargetDeviceMetadata.run_build`，执行前调用 `begin_forward`，结束时在 `finally` 内 `finish`。不改变 T5 或可变长预填 | 生产者是否在组图中生效，算子执行能否与其他流重叠，是否还有元数据开销 |
-| 固定地址 `stable` | 原版 [DecodeMetadataReplay.key_for](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency/runtime.py#L28) 校验地址、布局和组身份。预先创建每张图独立的 6 个 int64 位置、13 行、行跨度 16 的槽表、1 个 int32 序列长度。[Triton](../hybridinfer/backends/vllm_ascend/triton_round.py) 读取当前逻辑页表，写位置、槽和 `start+6` | 预热及捕获中，统计构建次数及返回前一计划所绑定元数据对象的次数。用设备任务验证图中实际执行路径。地址相同不等于内容相同 |
+| 固定地址 `stable` | 原版 [DecodeMetadataReplay.key_for](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency/runtime.py#L28) 校验地址、布局和组身份。预先创建每张图独立的 6 个 int64 位置、13 行、行跨度 16 的槽表、1 个 int32 序列长度。[Triton](../hybridinfer/backends/vllm_ascend/ascend950/triton_round.py) 读取当前逻辑页表，写位置、槽和 `start+6` | 预热及捕获中，统计构建次数及返回前一计划所绑定元数据对象的次数。用设备任务验证图中实际执行路径。地址相同不等于内容相同 |
 
 ### 时间线与筛选
 
@@ -127,9 +127,9 @@
 
 ## 8. 用原版页表隔离计算差异
 
-[第二次原版诊断](ds41-cache-attention.jsonl.gz)在另一个进程上测了 32 个请求，每卡实际分到 34,432 块，内部预热缩为 657 个位置。第 6 节原版分别为 37,297 和 499。两次原版冷请求四个分块的页表、写槽、首末行及抽样页摘要均相同。首次英文、中文也相同。第二次只建了一个新域，因此返回原域时的历史和第 6 节不同，两组返回结果单列，不合并。
+[第二次原版诊断](data/ds41-cache-attention.jsonl.gz)在另一个进程上测了 32 个请求，每卡实际分到 34,432 块，内部预热缩为 657 个位置。第 6 节原版分别为 37,297 和 499。两次原版冷请求四个分块的页表、写槽、首末行及抽样页摘要均相同。首次英文、中文也相同。第二次只建了一个新域，因此返回原域时的历史和第 6 节不同，两组返回结果单列，不合并。
 
-[直调用原版页表重放](ds41-layout-direct.jsonl.gz)同进程跑了四组 32 个请求。每组的冷请求、最后一个重复请求和两条探针保留逐层摘要，最后一个重复请求只采输入和映射。下表始终相对原版首次答案。括号内为首次不同的 token 序号。
+[直调用原版页表重放](data/ds41-layout-direct.jsonl.gz)同进程跑了四组 32 个请求。每组的冷请求、最后一个重复请求和两条探针保留逐层摘要，最后一个重复请求只采输入和映射。下表始终相对原版首次答案。括号内为首次不同的 token 序号。
 
 | 页表策略 | 英文摘要 | 中文摘要 | 英文轮数 | 中文轮数 |
 |---|---|---|---:|---:|
@@ -150,13 +150,13 @@
 
 第一轮原版在五次 6K 正式请求和两条探针后启动八卡 Profiling，世界通信组的 `dist.barrier` 触发 HCCL 内存分配失败。这个进程未完成，未用于主表。随后保持 TP8、B1、容量、输入、分块与插件版本，显存预算比例从 0.90 降至 0.78。把独立采样放在全部正式请求之后。采样每档先另做一次不计时的前缀准备，避免物理池缩小后把缺页或额外预填混入采样。
 
-[这次完整原版运行](ds41-profile-stock.jsonl.gz)共 406 s，启动 293.53 s。每卡 KV 池 4,655,788,032 字节，10,059 个物理块。对照第 8 节的 34,432 块，初始四个分块的位置、页表、写槽、抽样页、隐藏值及前四层 Attention 摘要均相同。两条探针也复现。该证据适用于本次固定顺序，不能证明任意池容量和调度顺序都等价。
+[这次完整原版运行](data/ds41-profile-stock.jsonl.gz)共 406 s，启动 293.53 s。每卡 KV 池 4,655,788,032 字节，10,059 个物理块。对照第 8 节的 34,432 块，初始四个分块的位置、页表、写槽、抽样页、隐藏值及前四层 Attention 摘要均相同。两条探针也复现。该证据适用于本次固定顺序，不能证明任意池容量和调度顺序都等价。
 
 采集端提示手动停止时仍处于 RECORD 状态。离线核验了每档每秩只有一份算子明细，含起始同步与 11 个不同的 T6 标记，十个区间均通过时间并集与空档守恒检查。每个 worker 另有一次未交付 T6 调用，在记录范围外。此处只分析两个标记之间的完整区间，没有把警告涉及的末尾当完整时间。主机时延来自未采样请求。
 
 ### 在优化前确定主要差距
 
-单位 µs/轮。[原版](ds41-stock-steady-device.json)与[旧直调编译预填版本](ds41-compiled-steady-device.json)均为八秩、每秩十个相同边界的区间。旧直调是前轮独立进程的设备轨迹。该对照用于定位，不是同进程性能显著性验证。
+单位 µs/轮。[原版](data/ds41-stock-steady-device.json)与[旧直调编译预填版本](data/ds41-compiled-steady-device.json)均为八秩、每秩十个相同边界的区间。旧直调是前轮独立进程的设备轨迹。该对照用于定位，不是同进程性能显著性验证。
 
 | 输入 | 路径 | 总时长 | 多流任务并集 | 未覆盖 | 每轮任务数 |
 |---|---|---:|---:|---:|---:|
@@ -168,11 +168,11 @@
 - 6K 差值 461.21，未覆盖区间多 243.84，占 52.9%。256K 差值 396.04，未覆盖区间多 234.98，占 59.3%。旧直调下一轮 `_prepare` 前分别空出 261.65、259.13。主机同步验收、传回 11 个整数、构造下一次输入和图重放都在这个边界。仅凭设备轨迹无法把空档精确拆给各段 Python 或驱动代码。
 - 原版每轮有一次 `_opt41_fused_attn_meta_kernel`，约 4.24 / 4.35。旧直调可见 14 次打包槽映射，累计 42.57 / 43.12，另有 4 次 MQSMLA 元数据累计 57.41 / 56.74。两组实现所含工作和流重叠都不同，不以算子和直接估计净收益。
 - 原版四类 Track F 累计 3,053.62 / 3,168.10，CP8 索引主核 35.08 / 93.86，QLI 元数据 30.27 / 33.85。原版 `ubmem_opt62_12x768` 统计 76.98 / 140.74，高于旧直调。通信同步可能包含等待，不能据此说直调的通信更快。长上下文的索引成本上升，两端都有这项工作。
-- 第一版固定地址实现通过了普通生产流的预热，随后在计划命中时触发 `No device metadata submission is in flight`。原版 [重放计划](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency/runtime.py#L75)只更新部分输入。原版可重放已经捕获生产任务的目标图，直调在预热及捕获期间还要执行 Python 前向，不能直接照搬这个顺序。[RoundMetadata](../hybridinfer/backends/vllm_ascend/rank.py)在首次构建时保留该计划的任务，只有计划和元数据对象身份都一致、前一批已结束时才恢复任务。ATTENTION 和 INDEXER 仍先提交再按事件消费，最后汇合。普通生产流每次建图时清空临时地址的计划。没有取消等待或忽略异常。
+- 第一版固定地址实现通过了普通生产流的预热，随后在计划命中时触发 `No device metadata submission is in flight`。原版 [重放计划](https://github.com/linfeng-yuan/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency/runtime.py#L75)只更新部分输入。原版可重放已经捕获生产任务的目标图，直调在预热及捕获期间还要执行 Python 前向，不能直接照搬这个顺序。[RoundMetadata](../hybridinfer/backends/vllm_ascend/ascend950/rank.py)在首次构建时保留该计划的任务，只有计划和元数据对象身份都一致、前一批已结束时才恢复任务。ATTENTION 和 INDEXER 仍先提交再按事件消费，最后汇合。普通生产流每次建图时清空临时地址的计划。没有取消等待或忽略异常。
 
 ## 10. 第 2 层逐页定位和两页互换
 
-[直调单项对照](ds41-source-direct.jsonl.gz)和[逐页比较结果](ds41-source-screen.json)来自正式首组答案已写盘后的同一个 Direct 进程。每次测试都先释放前缀句柄，再运行完整冷请求。原版对应的是[独立进程的冷请求和两个探针](ds41-profile-stock.jsonl.gz)。对照原版的完整页表，直调首次 2,048 个位置的末行摘要仍为 `ecb435b`，与上一次独立启动的页表重放相同。
+[直调单项对照](data/ds41-source-direct.jsonl.gz)和[逐页比较结果](data/ds41-source-screen.json)来自正式首组答案已写盘后的同一个 Direct 进程。每次测试都先释放前缀句柄，再运行完整冷请求。原版对应的是[独立进程的冷请求和两个探针](data/ds41-profile-stock.jsonl.gz)。对照原版的完整页表，直调首次 2,048 个位置的末行摘要仍为 `ecb435b`，与上一次独立启动的页表重放相同。
 
 ### 定位到一页
 
@@ -206,7 +206,7 @@
 
 ## 11. 五档复测与优化收益
 
-[直调正式和同进程原始数据](ds41-profile-direct.jsonl.gz) · [原版原始数据](ds41-profile-stock.jsonl.gz) · [HybridRSI 完整筛选](ds41-profile-direct-screen.json)
+[直调正式和同进程原始数据](data/ds41-profile-direct.jsonl.gz) · [原版原始数据](data/ds41-profile-stock.jsonl.gz) · [HybridRSI 完整筛选](data/ds41-profile-direct-screen.json)
 
 直调本次全流程 374 s，其中模型初始化 90.08 s。每档生成 64 枚。原版五次热请求取均值。直调 `base`、`producer` 和 `stable` 各正式测六次，第一轮预热不计。6K 先保存一次完整冷请求、五次普通热请求及两条探针，再独立执行第 10 节诊断，重新冷建前缀，随后进行配对测量。16K 起不插入额外诊断。五档下既有首次进程普通请求，也有常驻图交替请求，主表明确区分。原版后续长度的第一条可能复用上一长度前缀，所有首条预热均排除。
 
@@ -239,7 +239,7 @@ TPOT 单位为 ms/token，ITL 单位为 ms/轮。每一条正式请求都交付 
 
 ## 12. 固定地址图的设备实测与下一步
 
-[固定地址直调](ds41-stable-steady-device.json) · [原版](ds41-stock-steady-device.json) · [旧直调](ds41-compiled-steady-device.json) · [分析脚本](ds41_device.py)
+[固定地址直调](data/ds41-stable-steady-device.json) · [原版](data/ds41-stock-steady-device.json) · [旧直调](data/ds41-compiled-steady-device.json) · [分析脚本](ds41_device.py)
 
 原版和本轮固定地址图分别在 6K、256K 上独立采集八个秩，合计 32 份算子轨迹。首枚交付后同步，再按各秩 MIX-T6 的 11 个起点截出 10 个完整区间。下表给出各秩区间的平均时间，单位 µs/轮。多流任务按时间并集计算，间隙是区间中没有任务覆盖的部分。按算子名称汇总的是各自的累计执行时间，可能相互重叠。前一轮旧直调重算时使用相同边界。
 
@@ -273,7 +273,7 @@ TPOT 单位为 ms/token，ITL 单位为 ms/轮。每一条正式请求都交付 
 | 3 | Attention 采样 385 s | 元数据计划缺少在途任务，275 s | 原版用于诊断，直调未完成 |
 | 4 | 调整内存预算后 406 s | 修复任务重提后 374 s | 本轮性能和设备结论 |
 
-这些时间包含各进程的初始化、诊断和导出准备，不能当作请求耗时。四次窗口均已结束。两次失败有独立原因，未将不完整样本拼接进最终结果。HybridRSI 对本轮与前轮合计八项候选仍要求复查精度，见[逐项记录](ds41-gates.json)。
+这些时间包含各进程的初始化、诊断和导出准备，不能当作请求耗时。四次窗口均已结束。两次失败有独立原因，未将不完整样本拼接进最终结果。HybridRSI 对本轮与前轮合计八项候选仍要求复查精度，见[逐项记录](data/ds41-gates.json)。
 
 ## 复现步骤
 
@@ -293,8 +293,8 @@ python -m benchmarks.ds41_cache_compare cache-stock.jsonl cache-direct.jsonl
 默认无 reset。复查第 6 节中两个清空实验时仅在私有原版诊断引擎追加 `--resets 2`。对比程序在首次探针不一致时输出报告并返回非零，`--require-repeatable` 还检查后续域。使用归档时可直接输入 `.jsonl.gz`。初次启动参考保持冻结，不能把后续域的答案换成验收基准。
 
 ```bash
-python -m benchmarks.ds41_layout benchmarks/ds41-cache-stock.jsonl.gz layout-original.json
-python -m benchmarks.ds41_layout benchmarks/ds41-cache-stock.jsonl.gz layout-new.json --case new-0
+python -m benchmarks.ds41_layout benchmarks/data/ds41-cache-stock.jsonl.gz layout-original.json
+python -m benchmarks.ds41_layout benchmarks/data/ds41-cache-stock.jsonl.gz layout-new.json --case new-0
 torchrun --standalone --nproc-per-node=8 benchmarks/ds41_cache_direct.py \
     "$DS41_MODEL" --tpot41 "$STOCK" --compiled-prefill --output layout-direct.jsonl \
     --layout layout-original.json --alternate-layout layout-new.json \
@@ -325,10 +325,10 @@ PYTHONPATH="../HybridRSI:$PYTHONPATH" python -m benchmarks.ds41_align_report \
 以下两条命令相互独立。第一条读取第 10 节的两端采样，第二条读取第 11 节的交替请求。第二条要求同级目录存在 HybridRSI，或已安装其 Python 包。新跑的布局诊断文件名为 `direct-run/results.layout.jsonl`，可替换下方 `ds41-source-direct.jsonl.gz`。两条命令在本次数据上均会先输出完整 JSON，再因精度未通过返回非零。
 
 ```bash
-python -m benchmarks.ds41_cache_compare benchmarks/ds41-profile-stock.jsonl.gz \
-    benchmarks/ds41-source-direct.jsonl.gz --profile-trace
+python -m benchmarks.ds41_cache_compare benchmarks/data/ds41-profile-stock.jsonl.gz \
+    benchmarks/data/ds41-source-direct.jsonl.gz --profile-trace
 PYTHONPATH="../HybridRSI:$PYTHONPATH" python -m benchmarks.ds41_align_report \
-    benchmarks/ds41-profile-direct.jsonl.gz benchmarks/ds41-profile-stock.jsonl.gz
+    benchmarks/data/ds41-profile-direct.jsonl.gz benchmarks/data/ds41-profile-stock.jsonl.gz
 ```
 
 全文 token 序号从 1 开始，层号、页号和输入位置从 0 开始。`ds41_cache_compare` 的 `first_difference` 和 `first_source_page_difference` 均从 1 数，后者返回 12 表示逻辑页号 11。`ds41_align_report` 沿用 `ds41_stock_parity` 的数组下标，`checks.<模式>.probes.<后缀>.first_difference` 为 11 和 8 分别代表第 12 和第 9 枚。

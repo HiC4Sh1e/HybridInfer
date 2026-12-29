@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import torch
 
-from hybridinfer.ds41_moe import NativeTiles
+from hybridinfer.backends.tpot41.ascend950.ds41_moe import NativeTiles
 
 
 _ABI = """
@@ -51,7 +51,7 @@ def _inputs(batch):
 
 class NativeMoETest(unittest.TestCase):
     def test_paired_prefill_tiles_cover_padded_rows(self):
-        from hybridinfer.ds41_prefill import _PrefillMoE
+        from hybridinfer.backends.tpot41.ascend950.ds41_prefill import _PrefillMoE
         b = 4
         runner = _runner()
         grouped = _PrefillMoE(runner, b, paired=True)

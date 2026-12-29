@@ -37,13 +37,13 @@ class Composition(unittest.TestCase):
 
     def test_hardware_route_is_the_original_worker(self):
         from hybridinfer import ds41_runtime
-        self.assertIs(ds41_runtime,importlib.import_module("hybridinfer.backends.ascend950.ds41_runtime"))
+        self.assertIs(ds41_runtime,importlib.import_module("hybridinfer.backends.tpot41.ascend950.ds41_runtime"))
         with patch.object(ds41_runtime,"create",return_value=Mock(spec=["infer","health","close"])) as maker:
             self.assertIs(create(dict(model="ds41",backend="ascend950",model_dir="x")),maker.return_value)
             maker.assert_called_once_with({"model_dir":"x"})
-        for name in ("ds41","ds41_pages","ds41_moe","ds41_prefill","ds41_prefill_graph","ds41_batch"):
+        for name in ("ds41", "ds41_runtime"):
             self.assertIs(importlib.import_module("hybridinfer."+name),
-                          importlib.import_module("hybridinfer.backends.ascend950."+name))
+                          importlib.import_module("hybridinfer.backends.tpot41.ascend950."+name))
 
     def test_model_contract(self):
         from hybridinfer import ds41

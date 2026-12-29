@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from hybridrsi.experiment import evaluate
-from hybridinfer.ds41_timeline_report import audit, batch_metrics, p95, read
+from hybridinfer.experiments.ds41_timeline_report import audit, batch_metrics, p95, read
 
 
 def signature(items):

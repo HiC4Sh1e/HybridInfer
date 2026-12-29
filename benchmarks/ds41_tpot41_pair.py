@@ -8,10 +8,10 @@ import torch
 import torch.distributed as dist
 
 from hybridinfer import create
-from hybridinfer.benchmark_lengths import MIN_OUTPUT
-from hybridinfer.backends.ascend950.ds41 import _capture
-from hybridinfer.backends.ascend950.ds41_runtime import _Graph
-from hybridinfer.backends.ascend950.tpot41_profiles import startup
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT
+from hybridinfer.backends.tpot41.ascend950.ds41 import _capture
+from hybridinfer.backends.tpot41.ascend950.ds41_runtime import _Graph
+from hybridinfer.backends.tpot41.ascend950.tpot41_profiles import startup
 from hybridinfer.models.ds41 import BASE, digest
 if __package__:
     from .ds41_compare import LENGTHS, barrier, comparison_input, native_request, ranks

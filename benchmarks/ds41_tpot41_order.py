@@ -8,9 +8,9 @@ import torch
 import torch.distributed as dist
 
 from hybridinfer import create
-from hybridinfer.benchmark_lengths import MIN_OUTPUT
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT
 from hybridinfer.models.ds41 import BASE, digest
-from hybridinfer.backends.ascend950.ds41_runtime import controls
+from hybridinfer.backends.tpot41.ascend950.ds41_runtime import controls
 if __package__:
     from .ds41_tpot41_pair import (LAYERS, LENGTHS, add_local_graph, all_ok, alternate_suffixes,
                                     barrier, comparison_input, ranks)

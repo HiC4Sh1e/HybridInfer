@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace as NS
 
-from hybridinfer.ds41_fused import NormalBatch
+from hybridinfer.backends.tpot41.ascend950.ds41_fused import NormalBatch
 
 
 class _Calls:

@@ -2,7 +2,7 @@
 
 All captures are untimed. Keep the clean engine's first answer as the reference.
 """
-from hybridinfer.benchmark_lengths import MIN_OUTPUT
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT
 import argparse
 import json
 from pathlib import Path
@@ -10,7 +10,7 @@ from time import perf_counter
 from unittest.mock import patch
 
 from hybridinfer import create
-from hybridinfer.backends.vllm_ascend import engine
+from hybridinfer.backends.vllm_ascend.ascend950 import engine
 from hybridinfer.models.ds41 import digest
 if __package__:
     from .ds41_cache_trace import CacheStudyWorker
@@ -26,7 +26,7 @@ def controller(args):
     def traced(config):
         return dict(opts(config), worker_extension_cls=CacheStudyWorker.__module__+".CacheStudyWorker")
     with patch.object(engine, "engine_options", traced):
-        return create(dict(model="ds41", backend="vllm_ascend", model_dir=str(args.model_dir),
+        return create(dict(model="ds41", backend="vllm-ascend", mode="engine", model_dir=str(args.model_dir),
                            max_seq_len=args.capacity, prefill_chunk=args.chunk, enable_prefix_caching=True,
                            gpu_memory_utilization=args.memory, trust_remote_code=args.trust_remote_code))
 

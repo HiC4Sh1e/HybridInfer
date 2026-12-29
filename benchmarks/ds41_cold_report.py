@@ -8,7 +8,7 @@ from pathlib import Path
 from statistics import mean
 
 from hybridinfer.models.ds41 import digest,BASE
-from hybridinfer.benchmark_lengths import repeat_reference
+from hybridinfer.experiments.benchmark_lengths import repeat_reference
 if __package__:
     from .ds41_four_keys_report import screen
 else:

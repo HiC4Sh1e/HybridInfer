@@ -1,5 +1,5 @@
 """Experimental TP8 model-only smoke. Start one process per card using torchrun."""
-from hybridinfer.benchmark_lengths import MIN_OUTPUT
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT
 import argparse
 from contextlib import contextmanager, ExitStack
 import json
@@ -9,8 +9,8 @@ from pathlib import Path
 import torch
 
 from hybridinfer import create
-from hybridinfer.backends.vllm_ascend.compat import installed
-from hybridinfer.backends.vllm_ascend.options import engine_options
+from hybridinfer.backends.vllm_ascend.ascend950.compat import installed
+from hybridinfer.backends.vllm_ascend.ascend950.options import engine_options
 from hybridinfer.models.ds41 import digest
 from vllm_ds41 import comparison_input
 
@@ -82,7 +82,7 @@ def main():
                                    trust_remote_code=args.trust_remote_code))
     with distributed_rank(settings) as cfg:
         rank = torch.distributed.get_rank()
-        worker = create(dict(model="ds41", backend="vllm_ascend_model",
+        worker = create(dict(model="ds41", backend="vllm-ascend", mode="direct",
                              vllm_config=cfg, kv_bytes=args.kv_gib << 30))
         try:
             result = worker.infer(dict(token_ids=ids, max_new_tokens=MIN_OUTPUT, ignore_eos=True))

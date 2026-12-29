@@ -5,8 +5,8 @@ from types import SimpleNamespace as NS
 
 import torch
 
-from hybridinfer.ds41_pages import Field, Layout, PagePool, attach
-from hybridinfer.ds41_runtime import create
+from hybridinfer.backends.tpot41.ascend950.ds41_pages import Field, Layout, PagePool, attach
+from hybridinfer.backends.tpot41.ascend950.ds41_runtime import create
 
 
 class Memory:
@@ -111,8 +111,8 @@ class Pages(unittest.TestCase):
     def test_nested_snapshots_validate_tokens_and_keep_the_short_ring(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
-        from hybridinfer.ds41 import BASE, PrefixKV
-        from hybridinfer.ds41_runtime import DeepSeekBatch
+        from hybridinfer.backends.tpot41.ascend950.ds41 import BASE, PrefixKV
+        from hybridinfer.backends.tpot41.ascend950.ds41_runtime import DeepSeekBatch
 
         self.pool.preallocate(2, .95)
         def lane():
@@ -129,7 +129,7 @@ class Pages(unittest.TestCase):
         w.engine = e = w.lanes[0]
         w.cache = PrefixKV(e,"model")
         entries = []
-        with TemporaryDirectory() as tmp, patch("hybridinfer.ds41.sync"):
+        with TemporaryDirectory() as tmp, patch("hybridinfer.backends.tpot41.ascend950.ds41.sync"):
             for n in (8000,16000):
                 e.model.position = BASE+n
                 e.journal.rings.fill_(n)
@@ -169,7 +169,7 @@ class Pages(unittest.TestCase):
         self.assertEqual(len(self.pool.free),self.pool.capacity)
 
     def test_peer_oom_rolls_back_local_success(self):
-        from hybridinfer.ds41_pages import reserve_collective
+        from hybridinfer.backends.tpot41.ascend950.ds41_pages import reserve_collective
         with patch.object(torch,"npu",NS(mem_get_info=lambda: (1<<30,1<<30)),create=True), patch(
                 "torch.distributed.all_reduce",side_effect=lambda t: t.fill_(1)):
             with self.assertRaisesRegex(MemoryError,"peer rank"):
@@ -263,7 +263,7 @@ class Pages(unittest.TestCase):
         j = NS(bank=bank, cap=2048)
         engine = NS(model=NS(layers=[NS(attn=a)]), journal=j, device="cpu",
                     _restore_base_1024=lambda: None)
-        with patch("hybridinfer.ds41_vmm.AscendVMM", return_value=self.vm):
+        with patch("hybridinfer.backends.tpot41.ascend950.ds41_vmm.AscendVMM", return_value=self.vm):
             pool = attach(engine, capability=dict(attr=4,alias=True))
         try:
             self.assertIs(j.bank, j.paged.bank)
@@ -274,7 +274,7 @@ class Pages(unittest.TestCase):
         finally:
             pool.close()
 
-    @patch("hybridinfer.ds41_runtime.open_engine")
+    @patch("hybridinfer.backends.tpot41.ascend950.ds41_runtime.open_engine")
     def test_invalid_choices_fail_before_weight_load(self, load):
         for config in [dict(kv_mode="unknown"), dict(prefix_hit_rate=float("nan")),
                        dict(prefix_hit_rate=-.01),dict(prefix_hit_rate=95),dict(prefix_hit_rate=True),

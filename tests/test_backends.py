@@ -5,8 +5,8 @@ import unittest
 import torch
 
 from hybridinfer import Engine, EngineConfig
-from hybridinfer.ascend_graph import DecodeGraphs, enable_graph
-from hybridinfer.tpot41_backend import TPOT41Backend
+from hybridinfer.hardware.ascend950 import DecodeGraphs, enable_graph
+from hybridinfer.backends.tpot41.ascend950.single import TPOT41Backend
 
 
 class FakeRuntime:

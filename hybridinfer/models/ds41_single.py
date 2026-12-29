@@ -213,7 +213,7 @@ class DS41Single:
                 draft_tokens=proposed, accepted_tokens=accepted, corrections=corrected, rounds=rounds,
                 draft_acceptance_rate=accepted/proposed if proposed else None)
         stats.update(round_timing(stats["packets"], stats["speculative_decoding"]))
-        return dict(backend=self.backend, token_ids=[result] if nested else result,
+        return dict(backend=self.backend, mode="direct", token_ids=[result] if nested else result,
                     finish_reason=reason, cache_hits=[hits], stats=stats)
 
     @torch.inference_mode()

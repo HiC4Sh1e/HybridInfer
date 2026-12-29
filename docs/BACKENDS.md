@@ -1,94 +1,120 @@
-# 让同一个模型在不同硬件上演进
+# 后端配置、构建和回退
 
-## 先跑通最小例子
+[仓库目录与执行结构](STRUCTURE.md)列出各模块的职责和原生算子链接。以下命令从 HybridInfer 根目录执行。完整模型使用 DeepSeek-V4.1-Flash-1017 和 Ascend 950DT 八卡。`hardware` 默认为 `ascend950`。当前不提供其他硬件的 DS41 实现。
 
-从仓库根目录使用 Python 3.10 及以上，安装与硬件匹配的 PyTorch。CPU 示例不需要模型权重或昇腾驱动。
-
-```console
-python -m pip install -e .
-python -m unittest discover -s tests -p test_composition.py
-python -c "from hybridinfer import available_backends; print(available_backends())"
-```
+## 1. 选择执行方式
 
 ```python
-from hybridinfer import create
+from hybridinfer import available_backends, available_hardware
 
-worker = create(dict(model="local", backend="torch", device="cpu"))
-try:
-    print(worker.infer(dict(token_ids=[3, 4], max_new_tokens=2)))
-finally:
-    worker.close()
+for model, backend in available_backends():
+    print(model, backend, available_hardware(model, backend))
 ```
 
-`available_backends()` 列出已定义的组合。它不探测设备、检查驱动或加载完整权重。CPU 小模型使用随机初始化参数，可检验生命周期、前缀和调度。真实模型精度要用真实模型和相同的权重验证。
-
-## 选用组件
-
-| model / backend | 工厂 | 使用条件 | 能力边界 |
+| `backend` | `mode` | 启动进程 | 输入和缓存 |
 |---|---|---|---|
-| local / torch | [adapter](../hybridinfer/adapter.py) | CPU 或适配的 torch 设备 | 小模型、单请求 JSON 接口。连续批处理用 `ContinuousBatcher` |
-| ds41 / ascend950 | [ds41_runtime](../hybridinfer/backends/ascend950/ds41_runtime.py) | 匹配的 tpot41 及原生算子、8 个已初始化的 HCCL 进程、真实权重 | 单槽预填、1/2/4/8 批解码、独立前缀、固定页池 |
-| ds41 / tpot41 | [tpot41](../hybridinfer/backends/tpot41.py) | 已初始化的 tpot41 八卡进程 | 原引擎的单请求桥接，用作对照 |
-| ds41 / vllm_ascend_model | [模型直调](VLLM-ASCEND-MODEL.md) | 八个已初始化 TP rank、各自独立的模型配置和 KV 预算 | HybridInfer 调度与 KV 管理。B1 贪心、三层 DSpark、固定前缀、整轮图及上下文提交图。使用投机前检查[精度边界](../benchmarks/DS41-REPLAY.md) |
-| ds41 / vllm_ascend | [整引擎对照](VLLM-ASCEND.md) | 单控制进程，vLLM 0.35.0、配套插件和 dsv41_kernels、八卡及真实权重 | 单请求分块预填与 DSpark 解码，使用 vLLM 管理 KV |
+| `tpot41` | `single` | 调用者预先初始化八个 HCCL rank | 一维 token 列表。TPOT41 管理连续缓存和双图，默认 526848 个物理位置 |
+| `tpot41` | `batch` | 同上 | 一维或分槽二维 token 列表，也可使用同槽 `prefix_ids` 和 `suffix_ids`。默认 8 槽、1M 虚拟位置、16 MiB 页 |
+| `vllm-ascend` | `direct` | 调用者初始化八个 TP rank 与 vLLM 配置 | 一条请求，HybridInfer 维护页号和提交游标，支持逐 token 和可选 DSpark |
+| `vllm-ascend` | `engine` | 单个控制进程，无父进程组 | 完整 vLLM V1 作为独立参照，自主管理 KV 和调度 |
 
-[工厂](../hybridinfer/core/factory.py)在创建时选择一次后端，直接返回原生 worker。业务请求直接调用实例，不在每个 token 的热路径上做查表、代理或复制。未知组合直接报错。老的 `hybridinfer.adapter:create`、`hybridinfer.ds41_runtime:create`、`hybridinfer.tpot41_backend:create` 继续可用。旧 Python 模块名指向相同模块对象，避免两份缓存和全局状态。
+未传 `mode` 时，`tpot41` 选择 `single`。传入 `batch_sizes`、`max_slots`、`kv_mode`、`prefill_graph` 等多批配置会选择 `batch`，即便只捕获 B1。显式 `single` 加多批配置会报错。`vllm-ascend` 默认选择 `direct`。显式指定模式便于保持对照条件不变。后端在启动时选定，不在请求之间切换。
 
-## 目录与职责
+旧配置 `ascend950` 对应 `tpot41 / batch`，`vllm_ascend_model` 对应 `vllm-ascend / direct`，`vllm_ascend` 对应 `vllm-ascend / engine`。旧名称只做输入兼容。归档脚本的 `tp8`、`ascend950`、`direct` 等参数是实验组名。`model="local", backend="torch"` 仍是独立的 CPU 示例，不列入完整模型后端。
 
-- `hybridinfer/core/` 放工厂、请求接口、调度、前缀缓存及快照。小模型参考引擎使用这里的滑窗 KV 和连续调度。DS41 使用独立的固定图、批次和虚拟内存，复用统一工厂及生命周期接口。
-- `hybridinfer/models/local.py` 为小模型，`models/ds41.py` 保存 DS41 的系统前缀、投机轮宽、token 校验和摘要约定。`ascend950` 和 `tpot41` 通过外部 tpot41 加载网络和权重。`vllm_ascend` 通过 vLLM 插件加载模型，校验算子契约和启动参数，返回每次请求的生成结果与计时。
-- `hybridinfer/backends/ascend950/` 放图捕获、预填、分页、张量布局、Attention、MoE 和通信绑定。`backends/ascend_graph.py` 为小模型图路径，`backends/tpot41.py` 为基线桥接。
-- 包根目录保留历史导入入口及实验驱动。新增算子放进硬件子目录。实验原始观测、报告和重算脚本在 `benchmarks/`。独立后端补丁在 `patches/`。
-- [HybridRSI](https://github.com/HiC4Sh1e/HybridRSI)负责进程管理、知识检索和对照实验。HybridInfer 的稳态推理不依赖 HybridRSI，离线评估和热重启演示需要在 Python 路径中安装它。
+## 2. 找到 TPOT41 源码
 
-## 完整 DS41 和上游引擎
+[.gitmodules](../.gitmodules) 记录 URL 和分支。主仓保存的 gitlink 固定精确版本。用 `git submodule update --init` 复现，不加 `--remote`。两套 TPOT41 都导出 `engine` 包，图的输出槽、游标语义和索引元数据布局不同，必须分开编译并使用不同进程。
 
-下列部署步骤适用于 `ascend950` 后端。模型直调使用[独立 TP8 启动器](VLLM-ASCEND-MODEL.md)，整引擎对照使用[单控制进程](VLLM-ASCEND.md)。各后端独立分配和管理 KV，不能直接交换前缀句柄。
+| 模式 | 目录 | 远端分支 | 固定版本 | 基础版本 |
+|---|---|---|---|---|
+| `single` | `third_party/tpot41` | [release/hybridinfer-4op](https://github.com/HiC4Sh1e/tpot41/tree/release/hybridinfer-4op) | [0fb8888](https://github.com/HiC4Sh1e/tpot41/tree/0fb8888bcad5bd294aeea3ba1a0138829cc4b93a) | `241bc55` |
+| `batch` | `third_party/tpot41-batch` | [release/hybridinfer-batch](https://github.com/HiC4Sh1e/tpot41/tree/release/hybridinfer-batch) | [4a14513](https://github.com/HiC4Sh1e/tpot41/tree/4a145135e314c6e5d6e3f7791c70eb47380f2179) | `ace7c32` |
 
-使用[固定提交的 tpot41](https://github.com/HiC4Sh1e/tpot41/tree/ace7c32d8d1e7c7d2a262bc83f5e4ce5f8297bad)的独立副本，先核对[构建和数据准备](../benchmarks/DS41.md)、[1M 页池](../benchmarks/DS41-POOL.md)及[算子构建顺序](../benchmarks/DS41-SCALE-DESIGN.md)。本仓不内置权重、tpot41 源码或共享库。不要让基线与候选复用被替换过的二进制。上游更新时检查 ABI、缓存布局、索引模式、图捕获和逐包对照。
+使用 Python 3.10 以上和兼容的 PyTorch。已部署的昇腾环境需要驱动、CANN、bisheng、torch_npu 和权重。不要在两个分支之间复用构建目录。
 
-下例只用于设置好环境的每个 HCCL worker。各进程需要相同的请求顺序和配置。启动器与模型路径示例见[测试入口](../hybridinfer/ds41_bench.py)。`model_path`、`prompts` 由调用者提供。
+```bash
+git submodule update --init third_party/tpot41 third_party/tpot41-batch
+python -m pip install -e '.[tpot41]'
+unset TPOT41_ROOT
+python tools/check_tpot41.py single
+python tools/check_tpot41.py batch
+
+# 在配套的昇腾构建环境中按需选择
+(cd third_party/tpot41 && bash csrc/build.sh --backend bisheng)
+(cd third_party/tpot41-batch && bash csrc/build.sh)
+python tools/check_tpot41.py single --built
+python tools/check_tpot41.py batch --built
+```
+
+[检查工具](../tools/check_tpot41.py)校验当前提交、受版本控制的修改、导入来源及可选的关键库文件。它不会分配 NPU，不能代替硬件上的 ABI 和精度验证。包以非编辑方式安装或使用独立工作树时，给每组进程设置 `TPOT41_ROOT` 为该模式的外部源码根目录。此变量优先于子模块，切换前先清理旧值。生产构建无需手工应用 1M、flow、wire、select 补丁。设备打点另见[独立构建流程](../benchmarks/DS41-SCALE-DESIGN.md)。
+
+## 3. 单请求和默认门槛
+
+在导入 `torch_npu` 前设置 `TASK_QUEUE_ENABLE=0`。例如使用 `TASK_QUEUE_ENABLE=0 torchrun --standalone --nproc-per-node=8 worker.py` 启动。每个进程先按 `LOCAL_RANK` 设置设备并调用 `torch.distributed.init_process_group("hccl")`，退出前调用 `torch.distributed.destroy_process_group()`。以下代码在每个已完成设备绑定及 HCCL 初始化的 rank 上执行。`model_path` 指向权重，`ids` 是相同的非空 token 列表。调用者负责广播输入和关闭进程组。
 
 ```python
 from hybridinfer import create
 
-worker = create(dict(model="ds41", backend="ascend950", model_dir=model_path,
-                     prefill_graph=True, batch_prefill="serial"))
+worker = create(dict(model="ds41", backend="tpot41", hardware="ascend950",
+                     mode="single", model_dir=model_path))
 try:
-    outputs = worker.infer(dict(token_ids=prompts, max_new_tokens=64))
+    result = worker.infer(dict(token_ids=ids, max_new_tokens=1024))
+    print(result["stats"])
 finally:
     worker.close()
 ```
 
-这段代码沿用稳定默认配置。评估候选时显式指定 `batch_kernel="flow_wire", batch_long_index="v19"`，并使用相应构建。需要命中前缀时先调用 `load_prefixes`，按槽传入 `prefix_ids` 和 `suffix_ids`。启动参数 `prefix_hit_rate` 只影响物理页预算。硬件形式、KV 布局或权重不兼容时先拒绝状态恢复。不能由 CPU 重启示例推断八卡支持跨代迁移。
+[启动参数](https://github.com/HiC4Sh1e/tpot41/blob/0fb8888bcad5bd294aeea3ba1a0138829cc4b93a/engine/index_options.py)在纯 bisheng、四核双图、TP8、B1、T6 的兼容配置生效。设备每轮检查解码位置，含固定的 1024 个系统 token。跨过阈值时无需重捕图。未达到阈值不会执行该轮压紧或跨卡交换，预留容量足够时工作区仍在启动时分配。
 
-### 开启 DS41 解码优化
+| 物理游标 | 对应用户上下文 | 本轮索引策略 |
+|---|---|---|
+| 小于 132096 | 小于 128K | 本地打分，不共享候选键 |
+| 132096 至 263167 | 128K 至不足 256K | L24 收集 L20 的候选键，L24、L28、L32、L36 各用自己的 Q 和 gain 重选 |
+| 263168 起 | 256K 起 | 保留 Gather，L2、L8、L14、L20 按卡分摊历史点积，交换有序分数码后仍做全局选择 |
 
-在具备对应库的八卡进程上，用以下代码替换上例中的 worker 创建步骤。多批使用 `flow_wire` 与长序列 V19。单批通过 `variants` 单独启用 V19，输入在 65,536 至 524,288 token 时生效。两者在[独立实验](../benchmarks/DS41-SCALE.md)中验证。恢复原图可使用上例的默认配置重建 worker。
+[配对数据](../benchmarks/DS41-CP8.md)中，64K 的 Gather 降幅为 0.368%，128K 的 CP8 约 0.12%，两项均未达到 1% 门槛。选择策略按已测长度划分区间。行分摊、候选预填、诊断时钟默认关闭。JE 草稿库通过版本查询决定是否需要恢复工作区。新旧草稿内核的输出可能不同，升级前应做[跨请求自比](../benchmarks/DS41-COLD-REPLAY.md)。
 
-```python
-options = dict(model="ds41", backend="ascend950", model_dir=model_path,
-               prefill_graph=True, batch_prefill="serial",
-               batch_kernel="flow_wire", batch_long_index="v19",
-               batch_index_min_tokens=65536, variants=("v11", "v14", "v19"))
-worker = create(options)
-```
+**回退方式**　在所有 rank 设置 `TPOT41_INDEX_HISTORY=off`，保留四层 Gather。传 `optimized=False` 或同时设置 `TPOT41_INDEX_KEYS=off` 和 `TPOT41_INDEX_HISTORY=off` 可回到同一版四核的本地索引。重新启动全部 rank 使配置生效。仅调整门槛时使用 `TPOT41_INDEX_MIN_POS` 和 `TPOT41_HISTORY_MIN_POS`。CP8 的通信异常在请求结束时检查。适配器收齐结果后才返回，直接调用上游流式接口则可能已交付部分 token。发生通信错误时丢弃该请求并重建进程组。
 
-## 为同一个 DS41 增加硬件后端
-
-1. 新建 `hybridinfer/backends/<目标硬件>/`。复用 `models.ds41` 的 token 约定。新后端自行实现初始化、权重与算子、同步、KV、图、进程组约束及回收。不同设备的页大小和通信次序保留在各自实现内。
-2. 提供 `create(config)`，返回实现 `health()`、`infer(request)` 和 `close()` 的对象。具备跨代迁移语义后再成对提供状态导出和导入。用项目内已审查的工厂做显式注入，验证成功后可在 `core/factory.py` 的固定映射中注册。注入仅在本次构造有效。
+## 4. 多批页池
 
 ```python
 from hybridinfer import create
-from my_backend import create as make_worker  # 替换为实际后端
 
-worker = create(dict(model="ds41", backend="target", model_dir=model_path),
-                extensions={("ds41","target"): make_worker})
+mixed = [6144, 524288, 16384, 262144, 65536, 131072, 524288, 6144]
+worker = create(dict(model="ds41", backend="tpot41", hardware="ascend950",
+                     mode="batch", model_dir=model_path, max_slots=8,
+                     max_seq_len=1 << 20, prefix_hit_rate=0.95,
+                     prefill_graph=True, prefill_chunk=128,
+                     mixed_profiles=[mixed[:b] for b in (2, 4, 8)]))
+try:
+    result = worker.infer(dict(token_ids=prompts, max_new_tokens=1024))
+    print(worker.kv_stats())
+finally:
+    worker.close()
 ```
 
-3. 用[组合测试](../tests/test_composition.py)检查选择、关闭和旧入口。先做单卡权重与 logits，再做多卡通信、图回放、冷热前缀、混合长度、批内结束与容量耗尽。以相同输入对比摘要、控制字段和尾延迟。每个硬件使用独立基线，避免跨设备继承推荐。仓内尚无第二种完整模型硬件实现。
+`prompts` 是按槽排列的 1、2、4 或 8 条 token 列表。始终逐条预填。启用预填图时只支持 128 宽度。`prefix_hit_rate` 只决定启动时的物理页预算，命中需要真实共享前缀或[已安装的前缀快照](../benchmarks/DS41-POOL.md)。预算不足会报错。公共页、写时复制、槽位映射、混合输入和长输出见[页池实验](../benchmarks/DS41-POOL-RESULTS.md)。
+
+- [捕图前检查](../hybridinfer/backends/tpot41/ascend950/ds41_runtime.py)在配套库且启用自适应融合时，为多批选择 `flow_wire`。B1 保留独立单槽图。V19 要求对应的索引选择与行分摊符号。旧库缺少能力时保留原计划。
+- B1 按用户输入长度 65536 至 524288 选择 V19。多批按每槽输入判断。混合场景用 `mixed_profiles` 预捕获对应的组合图，缺失图时沿用 V11 或 TP8。大于 512K 的槽位不套用 V19。多批的判定在准备请求时完成，区别于四核图的逐轮物理游标判断。
+- 复现先前的融合基线时指定 `variants=("v11", "v14"), batch_kernel="stock", batch_long_index="v11"`。关闭自适应融合可传 `optimized=False`，精确对照请求再指定 `plan="tp8"`。[历史 21 组多批回放](../benchmarks/DS41-SCALE.md)的吞吐增幅中位数为 9.50%，仅限该测试配置。
+
+## 5. vLLM-Ascend
+
+```python
+from hybridinfer import create
+
+worker = create(dict(model="ds41", backend="vllm-ascend", hardware="ascend950",
+                     mode="direct", vllm_config=cfg, kv_bytes=4 << 30))
+try:
+    result = worker.infer(dict(token_ids=ids, max_new_tokens=1024))
+finally:
+    worker.close()
+```
+
+`cfg` 由[每卡启动器](../benchmarks/vllm_ds41_rank.py)准备，KV 字节数按实际模型长度和内存调整。默认逐 token。按[直调指南](VLLM-ASCEND-MODEL.md)配置 DSpark 和整轮图。完整引擎对照使用独立控制进程和 `mode="engine", model_dir=model_path`。两种模式需要配套的插件和算子，详见[版本及构建步骤](VLLM-ASCEND.md)。缓存、前缀句柄和进程组不能跨模式复用。
 
 ## 等待设备时继续迭代
 

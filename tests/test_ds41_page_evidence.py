@@ -22,7 +22,7 @@ class Evidence(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         with tools() as (_, read):
-            cls.events = read(BENCH/"ds41-pages.jsonl.gz")
+            cls.events = read(BENCH/"data"/"ds41-pages.jsonl.gz")
             cls.previous = read(BENCH/"ds41-timeline.jsonl.gz")
 
     def test_page_trace_matches_historical_tp8(self):
@@ -51,7 +51,7 @@ class Evidence(unittest.TestCase):
     def test_warmed_page_controls(self):
         with tools() as (_, read):
             from check_page_sweep import check, mean_timeline
-            events = read(BENCH/"ds41-pages-sweep.jsonl.gz")
+            events = read(BENCH/"data"/"ds41-pages-sweep.jsonl.gz")
             result = check(events, self.previous)
             self.assertFalse(result["errors"])
             self.assertEqual(len(result["comparison"]), 60)

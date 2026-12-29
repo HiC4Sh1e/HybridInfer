@@ -7,7 +7,7 @@ from math import ceil, isclose
 from pathlib import Path
 from statistics import mean
 
-from hybridinfer.benchmark_lengths import measured_length
+from hybridinfer.experiments.benchmark_lengths import measured_length
 
 
 def summarize(paths, repeats=3):

@@ -17,7 +17,8 @@ from ds41_cold_replay import Run, compare_runs
 from ds41_draft_probe import audit_reset
 from ds41_four_keys import (Session, CAPACITY, LENGTHS, LAYERS, reduce_max,
                              one_probe, compare_shadow, group)
-from ds41_stock_1k import flags, check_graph, sync, request, repeat_reference, validate as validate_ids
+from ds41_stock_1k import baseline_env
+from ds41_stock_1k import check_graph, sync, request, repeat_reference, validate as validate_ids
 
 GATE = 132096
 SOURCES = {"l2": (2,), "l8": (8,), "l14": (14,), "l20": (20,), "all": (2,8,14,20), "c2": (2,8,14)}
@@ -254,7 +255,7 @@ def main():
     if args.output.exists() or len(set(args.lengths))!=len(args.lengths):
         p.error("need fresh output and distinct lengths")
     sys.path.insert(0,str(args.tpot41))
-    os.environ.update(flags("four"))
+    os.environ.update(baseline_env("four"))
     os.environ.update(TPOT41_INDEX_HISTORY="off",TPOT41_INDEX_KEYS="off",TPOT41_INDEX_PREFILL="0",
                       TPOT41_FUSE_TARGET_ROWS="0",TPOT41_DRAFT_REQUEST_RESET="auto")
     os.environ.update(TPOT41_HISTORY_MIN_POS=str(GATE),TPOT41_INDEX_MIN_POS="65536")

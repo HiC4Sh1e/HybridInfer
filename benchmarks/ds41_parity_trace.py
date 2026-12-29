@@ -1,5 +1,5 @@
 """Opt-in, untimed DS41 prefill and proposal fingerprints. Never log input or output IDs."""
-from hybridinfer.benchmark_lengths import MIN_OUTPUT
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT
 from contextlib import ExitStack
 from hashlib import sha256
 import json
@@ -88,7 +88,7 @@ class StockTrace:
 
 def stock_worker(config):
     # Supply the extension via vLLM's worker extension API for this run only.
-    from hybridinfer.backends.vllm_ascend import engine
+    from hybridinfer.backends.vllm_ascend.ascend950 import engine
     from hybridinfer import create
     options = engine.engine_options
 

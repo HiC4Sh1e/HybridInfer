@@ -31,14 +31,14 @@
 ## 算子配套实查
 
 - [指定仓库 main](https://github.com/HiC4Sh1e/ascend-dsv41-kernels/tree/ebcaa045d20c26459905b32e46478d03c4ae1f91)搭配上述分支头，静态审计发现六项缺失。涉及 `long_consumer.project_indexed`、`qli_cp8.run_qli_cp8_for_layer`、`bind_c1_consumer_context`、描述符的两个参数 `consumer_weights` 和 `stage1_kinds`，以及发射函数的 `consumer_context`。相同 ABI 版本号不足以保证接口齐备。
-- [作者的 ascendc 分支](https://github.com/linfeng-yuan/ascend-dsv41-kernels/tree/208b2fce96e35efc4bd0bccdf56547b6b6b9607a)通过 75 个静态导入检查。无设备容器复现两处失败。原始库枚举签名时遇到 `KeyError: ui32`。补上映射后，C2 内联重排收到多余的位置参数。应用[两处兼容补丁](../patches/dsv41-kernels-c2.patch)后，156 个 AscendC 签名和 26 个源层配置通过。该检查不发射 NPU 内核。
-- 容器未安装 `tile_kernels`。若实际调用六行 MX 转换，可用[限定形状的 MX 兼容实现](../patches/vllm-ascend-ds41-mx.patch)。[尾部占位处理](../patches/vllm-ascend-ds41-tail.patch)供直调图使用。完整引擎的对照需分别说明是否使用这些补丁。
+- [作者的 ascendc 分支](https://github.com/linfeng-yuan/ascend-dsv41-kernels/tree/208b2fce96e35efc4bd0bccdf56547b6b6b9607a)通过 75 个静态导入检查。无设备容器复现两处失败。原始库枚举签名时遇到 `KeyError: ui32`。补上映射后，C2 内联重排收到多余的位置参数。应用[两处兼容补丁](../tools/vllm_ascend/ascend950/dsv41-kernels-c2.patch)后，156 个 AscendC 签名和 26 个源层配置通过。该检查不发射 NPU 内核。
+- 容器未安装 `tile_kernels`。若实际调用六行 MX 转换，可用[限定形状的 MX 兼容实现](../tools/vllm_ascend/ascend950/vllm-ascend-ds41-mx.patch)。[尾部占位处理](../tools/vllm_ascend/ascend950/vllm-ascend-ds41-tail.patch)供直调图使用。完整引擎的对照需分别说明是否使用这些补丁。
 
 ## 贪心规则、投机与交付
 
 逐步贪心与贪心投机都选择目标模型的最高分 token。前者每轮调用一次目标模型产生一个 token。后者先由草稿网络提出 5 个候选，目标一次验证 6 行。若接受前 k 个，在首个不一致处采用目标的选择。全中时再发一个目标 token。每轮交付 1 到 6 个，末轮按输出上限截断。对比精度时逐位置检查完整答案，草稿被拒本身不构成精度失败。
 
-历史 [6K 回放](ds41-context.jsonl.gz) 使用投机、整轮图和已提交上下文图。首 token 后 63 个输出分 11 轮交付，ITL 为 5.1632 ms/轮，平均 5.7273 token/轮，TPOT 为 0.9015 ms/token。五次正式请求每次都接受了 55/55 个草稿候选。初期[逐步贪心对照](ds41-direct.jsonl.gz)为 159.2949 ms/token，未享受同样的整轮图和特化执行路径。两次试验的差异包含图覆盖与执行方式，不能直接用作投机的独立加速比。
+历史 [6K 回放](data/ds41-context.jsonl.gz) 使用投机、整轮图和已提交上下文图。首 token 后 63 个输出分 11 轮交付，ITL 为 5.1632 ms/轮，平均 5.7273 token/轮，TPOT 为 0.9015 ms/token。五次正式请求每次都接受了 55/55 个草稿候选。初期[逐步贪心对照](data/ds41-direct.jsonl.gz)为 159.2949 ms/token，未享受同样的整轮图和特化执行路径。两次试验的差异包含图覆盖与执行方式，不能直接用作投机的独立加速比。
 
 ## 复测约定
 

@@ -1,5 +1,5 @@
 """Replay the clean 6K APC sequence on the model executor. No reference answers go to the model."""
-from hybridinfer.benchmark_lengths import MIN_OUTPUT
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT
 import argparse
 from contextlib import contextmanager
 import json
@@ -11,7 +11,7 @@ import torch
 import torch.distributed as dist
 
 from hybridinfer import create
-from hybridinfer.backends.vllm_ascend.options import engine_options
+from hybridinfer.backends.vllm_ascend.ascend950.options import engine_options
 from hybridinfer.models.ds41 import digest
 if __package__:
     from .ds41_layout import replay, reverse_one_pair
@@ -137,7 +137,7 @@ def study(worker, args, ids, gold, suffixes, *, startup=None):
 @torch.inference_mode()
 def run(args, cfg, ids, gold, suffixes):
     start = perf_counter()
-    worker = create(dict(model="ds41", backend="vllm_ascend_model", vllm_config=cfg, kv_bytes=args.kv_gib << 30,
+    worker = create(dict(model="ds41", backend="vllm-ascend", mode="direct", vllm_config=cfg, kv_bytes=args.kv_gib << 30,
                          dspark=True, graphs=True, round_graph=True, inline_context=True, sharded_heads=True,
                          paired_engram=True, pinned_round=True, fused_round_io=True,
                          compiled_prefill=args.compiled_prefill, target_metadata=args.target_metadata,

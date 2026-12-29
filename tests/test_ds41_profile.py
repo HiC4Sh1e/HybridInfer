@@ -1,7 +1,7 @@
 import unittest
 import numpy as np
 
-from hybridinfer.ds41_analyze_profile import INDEXED, phases, regions
+from hybridinfer.experiments.ds41_analyze_profile import INDEXED, phases, regions
 
 
 class ProfileTest(unittest.TestCase):

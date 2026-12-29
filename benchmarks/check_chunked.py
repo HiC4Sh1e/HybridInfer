@@ -2,7 +2,7 @@
 import torch
 
 from hybridinfer import ContinuousBatcher, Engine, EngineConfig
-from hybridinfer.benchmark_lengths import MIN_OUTPUT, output_length
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT, output_length
 
 
 def check(engine, reference, length, suffix=257, steps=MIN_OUTPUT):

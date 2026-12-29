@@ -1,25 +1,25 @@
 # HybridInfer 启动页池与多请求解码
 
-适用于 DeepSeek-V4.1-Flash-1017 的八卡 HCCL 服务工厂 [ds41_runtime.create](../hybridinfer/ds41_runtime.py)。轻量 CPU 引擎和旧单请求适配器保持原有配置。性能和实测覆盖范围见[八卡实验报告](DS41-POOL-RESULTS.md)。
+适用于 DeepSeek-V4.1-Flash-1017 的八卡 HCCL 服务工厂 [ds41_runtime.create](../hybridinfer/backends/tpot41/ascend950/ds41_runtime.py)。轻量 CPU 引擎和旧单请求适配器保持原有配置。性能和实测覆盖范围见[八卡实验报告](DS41-POOL-RESULTS.md)。
 
 ## 安装与启用
 
-服务依赖外置 [TPOT41 算子与模型代码](https://github.com/HiC4Sh1e/tpot41/tree/ace7c32d8d1e7c7d2a262bc83f5e4ce5f8297bad)。原索引算子的行跨度只覆盖 526,336 个位置。用干净的对应版本在 Linux 上应用[兼容补丁](../patches/tpot41-1m.patch)，然后在匹配的昇腾工具链中重编。补丁同步调整 Python 容量检查、C++ 索引元数据跨度和编译期边界检查。每个查询头部占 448 个 int32，后续每 8 个位置需要一个元数据项，行跨度从 66,560 扩大为 132,096。加载端拒绝对旧二进制使用 1M 容量。
+使用已集成 [1M 索引和批量算子的 TPOT41](https://github.com/HiC4Sh1e/tpot41/tree/4a145135e314c6e5d6e3f7791c70eb47380f2179)。在 HybridInfer 根目录拉取固定版本，在配套工具链中重编。每个查询头部占 448 个 int32，后续每 8 个位置需要一个元数据项，行跨度从 66,560 扩大为 132,096。加载端拒绝对旧二进制使用 1M 容量。
 
 ```bash
-cd tpot41
-git apply --check ../HybridInfer/patches/tpot41-1m.patch
-git apply ../HybridInfer/patches/tpot41-1m.patch
-bash csrc/build.sh
+git submodule update --init third_party/tpot41-batch
+export TPOT41_ROOT="$PWD/third_party/tpot41-batch"
+(cd "$TPOT41_ROOT" && bash csrc/build.sh)
 ```
 
 按[八卡运行说明](DS41.md#引擎接口)完成设备预约、模型路径、Python 搜索路径和进程组设置。所有 rank 在同一捕获流中按完全相同的顺序调用。示例省略分词及广播。
 
 ```python
-from hybridinfer.ds41_runtime import create
+from hybridinfer import create
 
 mixed = [6144, 524288, 16384, 262144, 65536, 131072, 524288, 6144]
 worker = create({
+    "model": "ds41", "backend": "tpot41", "hardware": "ascend950", "mode": "batch",
     "model_dir": model_dir,
     "kv_mode": "pool",
     "max_slots": 8,

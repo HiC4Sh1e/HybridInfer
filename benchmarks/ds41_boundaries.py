@@ -1,5 +1,5 @@
 """Probe B1 stock and direct models across controlled cache boundaries, outside timed requests."""
-from hybridinfer.benchmark_lengths import MIN_OUTPUT
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT
 from pathlib import Path
 import json
 

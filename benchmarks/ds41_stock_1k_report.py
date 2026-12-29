@@ -5,7 +5,7 @@ from math import isclose
 from pathlib import Path
 from statistics import mean
 
-from hybridinfer.benchmark_lengths import MIN_OUTPUT, repeat_reference
+from hybridinfer.experiments.benchmark_lengths import MIN_OUTPUT, repeat_reference
 from hybridinfer.models.ds41 import BASE, digest
 
 if __package__:
@@ -16,7 +16,7 @@ else:
     from ds41_stock_1k import SIZES, VERSIONS, flags
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent / "data"
 TRACES = (6144, 262144)
 PROBES = (119, 93)
 

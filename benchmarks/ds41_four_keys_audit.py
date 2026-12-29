@@ -11,6 +11,7 @@ import torch.distributed as dist
 
 from ds41_four_keys import (Session, LENGTHS, CAPACITY, probe, one_probe, compare_shadow,
                              replay, group, profile)
+from ds41_stock_1k import baseline_env
 from ds41_stock_1k import (BASE, VERSIONS, PrefixKV, alternate_suffixes, check_graph,
                            comparison_input, digest, flags, model_identity, repeat_reference,
                            request, sync, validate)
@@ -124,7 +125,7 @@ if __name__=="__main__":
     if args.output.exists():
         p.error("new log required")
     sys.path.insert(0,str(args.tpot41))
-    os.environ.update(flags(args.profile))
+    os.environ.update(baseline_env(args.profile))
     os.environ.update(TPOT41_INDEX_KEYS="off",TPOT41_FUSE_TARGET_ROWS="0",TPOT41_INDEX_PREFILL="0")
     if "LOCAL_RANK" not in os.environ:
         from start import _discover_runtime_env

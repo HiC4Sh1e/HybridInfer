@@ -10,13 +10,13 @@ import sys
 import torch
 
 from benchmarks.ds41_step_screen import validated_pairs
-from hybridinfer.backends.vllm_ascend.rank import RankTarget, create
-from hybridinfer.backends.vllm_ascend.steps import StepGraphs, finish_tail
+from hybridinfer.backends.vllm_ascend.ascend950.rank import RankTarget, create
+from hybridinfer.backends.vllm_ascend.ascend950.steps import StepGraphs, finish_tail
 
 
 class Steps(TestCase):
     def test_inline_round_copy_uses_one_submission_and_detached_tokens(self):
-        from hybridinfer.backends.vllm_ascend.steps import TokenExchange
+        from hybridinfer.backends.vllm_ascend.ascend950.steps import TokenExchange
         exchange = TokenExchange(Mock())
         stream = Mock(npu_stream=7)
         src, dst = torch.empty(10, dtype=torch.int32), torch.empty(11, dtype=torch.int32)
@@ -87,7 +87,7 @@ class Steps(TestCase):
         self.assertEqual(rank.steps.graphs["round"].call_count, 1)
 
     def test_mixed_heads_consume_handoff_and_restore_draft_state(self):
-        from hybridinfer.backends.vllm_ascend import heads
+        from hybridinfer.backends.vllm_ascend.ascend950 import heads
         draft = Mock(model=NS(_defer_tail_lmhead=False, _pending_tail_lmhead=object()))
         draft.side_effect = RuntimeError("failed forward")
         with self.assertRaisesRegex(RuntimeError,"failed forward"):
@@ -110,7 +110,7 @@ class Steps(TestCase):
         mix.assert_called_once_with(owner, pending[:5], greedy=True, inputs=pending[5], outputs=aux)
 
     def test_vocab_pairs_choose_lowest_rank_then_tile_in_ties(self):
-        from hybridinfer.backends.vllm_ascend.heads import winners
+        from hybridinfer.backends.vllm_ascend.ascend950.heads import winners
         pairs = torch.zeros((8, 6, 8, 2), dtype=torch.float32)
         pairs[:, :, :, 1] = torch.arange(8)*2048
         pairs[7, :, 7] = torch.tensor([2., 16159.])
@@ -122,7 +122,7 @@ class Steps(TestCase):
         self.assertEqual(result.tolist(), [129279, 3*16160+4211, 0, 129279, 129279, 129279])
 
     def test_context_replay_only_after_six_committed_rows(self):
-        from hybridinfer.backends.vllm_ascend.dspark import Draft
+        from hybridinfer.backends.vllm_ascend.ascend950.dspark import Draft
         with self.assertRaisesRegex(ValueError, "requires round_graph"):
             create({"context_graph": True})
         d = Draft(Mock(), 123, set(), [])
@@ -172,7 +172,7 @@ class Steps(TestCase):
         self.assertIs(steps, target.steps)
 
     def test_joint_round_rereads_page_table_and_stages_only_verified_inputs(self):
-        from hybridinfer.backends.vllm_ascend.pages import Pages, Group
+        from hybridinfer.backends.vllm_ascend.ascend950.pages import Pages, Group
         pages = Pages([Group(64, 20), Group(64, 1, True)], 24, 1280, "cpu", Mock())
         rank = RankTarget(NS(token_lookback_depth=3), None, None, None, pages, Mock(noise=100),
                           round_graph=True)
@@ -206,7 +206,7 @@ class Steps(TestCase):
                 rank.round_forward(9, 573, [8, 7, 6])
 
     def test_inline_staging_does_not_publish_the_rejected_suffix(self):
-        from hybridinfer.backends.vllm_ascend.pages import Pages, Group
+        from hybridinfer.backends.vllm_ascend.ascend950.pages import Pages, Group
         for bad in (dict(round_graph=False), dict(round_graph=True, context_graph=True)):
             with self.assertRaisesRegex(ValueError, "inline_context"):
                 create(dict(dspark=True, inline_context=True, **bad))
@@ -256,7 +256,7 @@ class PairEvidence(TestCase):
     def setUp(self):
         # Use real packet timing as a fixture. The synthetic pair order and
         # replay counters below exercise validation only.
-        path = Path(__file__).resolve().parents[1]/"benchmarks/ds41-direct.jsonl.gz"
+        path = Path(__file__).resolve().parents[1]/"benchmarks/data/ds41-direct.jsonl.gz"
         rows = [r for r in map(json.loads, gzip.decompress(path.read_bytes()).splitlines())
                 if r["backend"] == "direct" and r.get("length", 6144) == 6144]
         prefix = next(r for r in rows if r["event"] == "prefix")
@@ -278,7 +278,7 @@ class PairEvidence(TestCase):
     def test_archived_probe_separates_optimization_parity_from_greedy_parity(self):
         from benchmarks.ds41_step_screen import diagnostics, read
         from benchmarks.ds41_compare_report import summarize
-        path = Path(__file__).resolve().parents[1]/"benchmarks/ds41-round.jsonl.gz"
+        path = Path(__file__).resolve().parents[1]/"benchmarks/data/ds41-round.jsonl.gz"
         ref = {r["length"]: (None, r["output_digest"]) for r in read(path) if r["event"] == "request"}
         evidence = diagnostics(path, summarize([path], 5), ref)
         self.assertEqual(len(evidence["timings"]), 12)
@@ -287,7 +287,7 @@ class PairEvidence(TestCase):
 
     def test_context_evidence_requires_replay_only_for_full_commits(self):
         from benchmarks.ds41_step_screen import read
-        path = Path(__file__).resolve().parents[1]/"benchmarks/ds41-context.jsonl.gz"
+        path = Path(__file__).resolve().parents[1]/"benchmarks/data/ds41-context.jsonl.gz"
         rows = read(path)
         lengths = [r["length"] for r in rows if r["event"] == "prefix"]
         prompts = {r["length"]: r["full_input"] for r in rows if r["event"] == "prefix"}
@@ -301,7 +301,7 @@ class PairEvidence(TestCase):
 
     def test_ordinary_reconstruction_is_diagnostic_only(self):
         from benchmarks.ds41_step_screen import read
-        path = Path(__file__).resolve().parents[1]/"benchmarks/ds41-moe-probe.probes.jsonl.gz"
+        path = Path(__file__).resolve().parents[1]/"benchmarks/data/ds41-moe-probe.probes.jsonl.gz"
         first, second = read(path)
         self.assertFalse(first["greedy_equal"])
         self.assertTrue(second["greedy_equal"])

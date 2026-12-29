@@ -8,7 +8,7 @@
 
 ## 两个仓库能否直接组合
 
-对 [vLLM-Ascend 分支](https://github.com/HiC4Sh1e/vllm-ascend/tree/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1)和[指定算子主干](https://github.com/HiC4Sh1e/ascend-dsv41-kernels/tree/ebcaa045d20c26459905b32e46478d03c4ae1f91)执行[静态检查](../hybridinfer/backends/vllm_ascend/compat.py)。两个算子版本的 ABI 均为 1.0。检查覆盖 11 个插件调用文件，包括延迟导入和跨层描述符的关键字参数。
+对 [vLLM-Ascend 分支](https://github.com/HiC4Sh1e/vllm-ascend/tree/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1)和[指定算子主干](https://github.com/HiC4Sh1e/ascend-dsv41-kernels/tree/ebcaa045d20c26459905b32e46478d03c4ae1f91)执行[静态检查](../hybridinfer/backends/vllm_ascend/ascend950/compat.py)。两个算子版本的 ABI 均为 1.0。检查覆盖 11 个插件调用文件，包括延迟导入和跨层描述符的关键字参数。
 
 | 插件与算子 | 静态导入 | 关键字不匹配 | 结论 |
 |---|---:|---:|---|
@@ -26,7 +26,7 @@
 | HybridRSI 单元测试与 smoke | 29 通过，smoke 通过 | CPU 原有后端的策略应用、重启、回滚和命中恢复 |
 | 安装包 | 通过 | 离线构建并安装 wheel，三个新模块在包内。通过安装包调用 CPU 推理与 `track_f` 接口检查 |
 | vLLM-Ascend 专用解码测试 | 两组各 16/16 | `tests/ut/test_dsv41_specialized_decode_backend.py` |
-| 指定算子包 | 原版 70/71，应用[边界补丁](../patches/dsv41-kernels-track-f.patch)后 71/71 | 将同步标志归入公共定义，W4B 构造时传入边界行为。检查的是源码约束和 CPU 行为 |
+| 指定算子包 | 原版 70/71，应用[边界补丁](../tools/vllm_ascend/ascend950/dsv41-kernels-track-f.patch)后 71/71 | 将同步标志归入公共定义，W4B 构造时传入边界行为。检查的是源码约束和 CPU 行为 |
 | 扩展算子包 | 217/217 | 扩展版上游无设备测试 |
 | [vLLM 0.35.0 接口](check_vllm_ds41.py) | 两组通过 | 真实 EngineArgs、采样参数、请求与投机统计类型。模拟引擎返回 1+4 个 token，检查 4 个间隔及 3/5 接受率 |
 | AscendC AOT | 构建成功，核查 156 个符号 | 只适用于扩展组合。导出符号存在不能证明设备已调用该算子 |
@@ -45,7 +45,7 @@
 
 ## 八卡验证方法
 
-首轮选择完整插件与扩展算子，启用 [MX 兼容补丁](../patches/vllm-ascend-ds41-mx.patch)，预填预算 2,048，容量 16,384，关闭前缀缓存，输入 6K，固定输出 64。预热 1 次，正式 2 次。若任意一次摘要不匹配则停止，不用错误输出计算性能结论。
+首轮选择完整插件与扩展算子，启用 [MX 兼容补丁](../tools/vllm_ascend/ascend950/vllm-ascend-ds41-mx.patch)，预填预算 2,048，容量 16,384，关闭前缀缓存，输入 6K，固定输出 64。预热 1 次，正式 2 次。若任意一次摘要不匹配则停止，不用错误输出计算性能结论。
 
 计时从控制器提交请求开始。TPOT 为首末 token 的交付时间差除以 63。逐 token 交付统计将同包后续 token 的间隔记为零，并按最近秩计算 P50、P95 和 P99。投机接受率用实际接受草稿数除以草稿总数。高接受率可能降低 TPOT 和 交付间隔中位数，但包间停顿仍可能较长。统计缺失时保留空值。预热不参与正式均值。
 

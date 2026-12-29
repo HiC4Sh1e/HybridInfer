@@ -4,7 +4,7 @@
 
 ## 6K、16K 的索引分摊为何回退
 
-下表是每次回放中八个索引层的核内耗时之和，单位为微秒。先对同卡 AIV 时间戳作差，再对 8 卡和 32 轮取均值。[各层明细](ds41-indexed.csv) 保留了每个阶段。选择阶段包含并行执行的 Q 投影与本地预取，末段包含 O 投影和归约。
+下表是每次回放中八个索引层的核内耗时之和，单位为微秒。先对同卡 AIV 时间戳作差，再对 8 卡和 32 轮取均值。[各层明细](data/ds41-indexed.csv) 保留了每个阶段。选择阶段包含并行执行的 Q 投影与本地预取，末段包含 O 投影和归约。
 
 | 长度 | 图 | 前段 | 打分 | 选择与 Q | 索引交换 | KV 收集与混合 | O 与归约 | 总和 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -24,7 +24,7 @@
 
 ## 多请求的耗时分布
 
-下表是原有逐请求分块图的每轮耗时，单位为毫秒。普通 Attention 和索引 Attention 都包括对应的层前处理。MoE 包含目标模型 40 层的 mHC、路由与共享专家、输出归约。草稿列包括 DSpark、回滚备份和输入嵌入。完整结果见 [12 组分段数据](ds41-regions.csv)。
+下表是原有逐请求分块图的每轮耗时，单位为毫秒。普通 Attention 和索引 Attention 都包括对应的层前处理。MoE 包含目标模型 40 层的 mHC、路由与共享专家、输出归约。草稿列包括 DSpark、回滚备份和输入嵌入。完整结果见 [12 组分段数据](data/ds41-regions.csv)。
 
 | 长度 | B | 草稿与输入 | 普通 Attention | 索引 Attention | MoE | 验证与更新 | 合计 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -52,8 +52,8 @@ git -C "$TPOT41_ROOT" checkout --detach ace7c32d8d1e7c7d2a262bc83f5e4ce5f8297bad
 (cd "$TPOT41_ROOT" && MEGAMLA_DEVICE_CLOCK=1 bash csrc/build.sh)
 mkdir results/profile
 RESULTS="$PWD/results/profile" LENGTHS=6144,16384,65536 STEPS=32 REPS=3 \
-  DS41_STAGE=profile DS41_PROBE=1 python -m hybridinfer.ds41_bench
-python -m hybridinfer.ds41_analyze_profile results/profile results/summary
+  DS41_STAGE=profile DS41_PROBE=1 python -m hybridinfer.experiments.ds41_bench
+python -m hybridinfer.experiments.ds41_analyze_profile results/profile results/summary
 ```
 
 核内计时取每阶段最晚完成的 AIV 边界，入口取该层最早开始的 AIV。该口径不含内核启动及层外工作。整图分段计时用 85 个同流标记，按连续空标记间隔的中位数扣除每段打点开销。设备时钟按每微秒 1000 个计数换算。12 组回放的预测与控制字段和相同构建的无分段打点图一致。校正后总和相对无分段打点回放的偏差绝对值最大为 0.18%。正式 TPOT 用单独编译且关闭全部打点的库测量。
