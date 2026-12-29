@@ -16,6 +16,8 @@ def create(config):
             raise ValueError(f"single mode cannot use batch options: {sorted(batch)}")
         from .single import create as make_worker
     elif mode == "batch":
+        if "tpot41_source" in config:
+            raise ValueError("tpot41_source is only for single mode")
         from .ds41_runtime import create as make_worker
     else:
         raise ValueError("tpot41 mode must be single or batch")

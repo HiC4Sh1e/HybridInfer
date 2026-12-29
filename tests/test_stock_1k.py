@@ -7,6 +7,7 @@ from unittest import TestCase
 import torch
 
 from benchmarks import ds41_stock_1k as stock
+from hybridinfer.backends.tpot41.ascend950 import replay
 from benchmarks.ds41_stock_1k_report import audit_packets, check_device, report
 from hybridinfer.experiments.benchmark_lengths import repeat_reference
 
@@ -68,7 +69,7 @@ class StockProtocol(TestCase):
             for pattern in ([6], [1], [1,2,3,4,5,6]):
                 with self.subTest(dual=dual, pattern=pattern):
                     engine, slots = fake_engine(dual, pattern)
-                    with patch.object(torch, "npu", fake, create=True), patch.object(stock, "agree") as agree:
+                    with patch.object(torch, "npu", fake, create=True), patch.object(replay, "agree") as agree:
                         words, result = stock.request(engine, cache, [0]*128, 1024)
                     agree.assert_called_once_with(words)
                     self.assertEqual(words, repeat_reference())

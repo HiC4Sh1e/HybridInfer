@@ -105,6 +105,40 @@ class Routes(TestCase):
                 worker.close()
             engine.close.assert_called_once()
 
+    def test_upstream_requires_separate_unmodified_tree(self):
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "explicit TPOT41_ROOT"):
+                sources.source_root("upstream")
+            root = Path(tmp)
+            os.environ["TPOT41_ROOT"] = tmp
+            (root / "engine").mkdir()
+            for file in ("__init__.py", "ops_fused.py"):
+                (root / "engine" / file).touch()
+            self.assertEqual(sources.source_root("upstream"), root.resolve())
+            with self.assertRaisesRegex(RuntimeError, "incompatible"):
+                sources.source_root("single")
+            (root / "engine/index_options.py").touch()
+            with self.assertRaisesRegex(RuntimeError, "optimized source"):
+                sources.source_root("upstream")
+            with self.assertRaisesRegex(ValueError, "only for single"):
+                create(dict(model="ds41",backend="tpot41",mode="batch",tpot41_source="upstream"))
+
+    def test_fixed_replay_requires_checked_prefix_and_capacity(self):
+        from hybridinfer.backends.tpot41.ascend950.single import TPOT41Backend
+        from hybridinfer.backends.tpot41.ascend950 import replay
+        engine = NS(world=8, start_pos=1024, stop_pos=526840)
+        worker = TPOT41Backend(engine)
+        req = dict(token_ids=[1]*128, fixed_replay=True, max_new_tokens=1024)
+        with self.assertRaisesRegex(ValueError, "installed prefix"):
+            worker.infer(req)
+        worker.prefix = NS(pos=526000)
+        with self.assertRaisesRegex(ValueError, "exceed"):
+            worker.infer(req)
+        worker.prefix = NS(pos=525184)
+        with patch.object(replay, "request", return_value=([2]*1024, {"itl_ms": 3.0})) as call:
+            self.assertEqual(worker.infer(req)["stats"]["itl_ms"], 3.0)
+            call.assert_called_once_with(engine,worker.prefix,req["token_ids"],1024)
+
     def test_batch_capability_and_length_gates(self):
         engine = NS(normal_attn=NS(lib=NS(ag_run_normal_overlap=True)),
                     target_moe=NS(lib=NS(project_ffn_tp8_dual=True)),

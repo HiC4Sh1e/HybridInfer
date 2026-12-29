@@ -26,7 +26,7 @@ python tools/check_tpot41.py batch
 
 ## 默认性能策略
 
-- **单请求**在已验证的 bisheng 四核双图上按每轮解码游标判断。用户上下文达到 128K 时，L24 收集一次候选键，供 L24、L28、L32、L36 分别重选。达到 256K 时，L2、L8、L14、L20 再按八卡分摊历史打分。64K 的 Gather 和 128K 的历史分片未达到收益门槛。[对照数据和复现](benchmarks/DS41-CP8.md)。
+- **单请求**使用 TPOT41 [fa1531f 的迁移版](https://github.com/HiC4Sh1e/tpot41/tree/94dc242ac744428c818ac24dd41c82f1792c2fbc)。保留原生两行分工。每轮解码检查物理游标，达到 132096（用户上下文 128K）后，L24 收集一次本卡两行的候选键，供 L24、L28、L32、L36 分别重选。组内历史分片默认关闭。[六档精度、TPOT、ITL、接受率和复现命令](benchmarks/DS41-MAIN29.md)。
 - **页池模式**保持单请求预填，默认 8 槽、每槽 1M 位置、16 MiB 页和 95% 前缀预算。配套库上多批自适应解码启用 Attention 归约重叠与 MoE 双槽通信。64K 至 512K 的长输入启用 V19。[多批与混合长度](benchmarks/DS41-SCALE.md) · [页池和 32K 输出](benchmarks/DS41-POOL-RESULTS.md)。
 - **模型直调**保留逐 token 默认，投机解码与其他实验图需显式开启。精度以同版本完整 vLLM-Ascend 对照为准。[四组对照](benchmarks/DS41-FOUR-WAY.md) · [缓存一致性](benchmarks/DS41-CACHE-ALIGNMENT.md)。
 

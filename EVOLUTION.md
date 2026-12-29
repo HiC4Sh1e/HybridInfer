@@ -1,5 +1,11 @@
 # HybridInfer 演进记录
 
+## 2026-12-29 · TPOT41 合入五个主干提交并重测单请求
+
+`third_party/tpot41` 指向 [94dc242](https://github.com/HiC4Sh1e/tpot41/commit/94dc242ac744428c818ac24dd41c82f1792c2fbc)，主干为 `fa1531f`。保留原生两行、首层查表与 FP32 mHC。每卡只为自己的两行 Gather，128K 起启用。3/3/2 组内历史分片没有额外收益，改为手动启用。多批页池与 vLLM-Ascend 不变。
+
+[复测报告](benchmarks/DS41-MAIN29.md)给出基线构建、验收方法与原始数据。八卡复测经 `create → load_prefix → infer`，固定输出 1024 个 token，ITL 以首 token 后的实际验证轮数计算。6K 至 256K 对照未经修改的主干，512K 单列仅扩容基线。全部六档都可在同容量下再次比较。回退可在 `single` 传 `optimized=False`。
+
 ## 2026-12-29 · 后端与硬件分层，固定 TPOT41 依赖
 
 完整模型统一使用 `tpot41` 与 `vllm-ascend`。两者各自包含 `ascend950`，硬件在创建 worker 时确定。保留旧配置映射和 HybridRSI 的导入入口。CPU 示例独立于完整模型列表。实验驱动进入 `hybridinfer/experiments/`，归档数据进入 `benchmarks/data/`，公共时间线样例保留原路径。

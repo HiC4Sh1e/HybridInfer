@@ -10,10 +10,16 @@ import numpy as np
 import torch
 import torch.distributed as dist
 
-from ds41_stock_1k import baseline_env
-from ds41_stock_1k import (BASE, MIN_OUTPUT, VERSIONS, PrefixKV, capture, check_graph, comparison_input,
-                           digest, flags, model_identity, repeat_reference, request, sync, validate,
-                           alternate_suffixes, packet_cursor)
+if __package__:
+    from .ds41_stock_1k import baseline_env
+    from .ds41_stock_1k import (BASE, MIN_OUTPUT, VERSIONS, PrefixKV, capture, check_graph, comparison_input,
+                               digest, flags, model_identity, repeat_reference, request, sync, validate,
+                               alternate_suffixes, packet_cursor)
+else:
+    from ds41_stock_1k import baseline_env
+    from ds41_stock_1k import (BASE, MIN_OUTPUT, VERSIONS, PrefixKV, capture, check_graph, comparison_input,
+                               digest, flags, model_identity, repeat_reference, request, sync, validate,
+                               alternate_suffixes, packet_cursor)
 from hybridinfer.backends.tpot41.ascend950.ds41 import _restore_rings, _ring_state
 
 LAYERS=(2,8,14,20,24,28,32,36)
@@ -60,6 +66,7 @@ class Session:
                     fused_normal_moe=base._normal,fused_indexed_moe=base._indexed,
                     candidate="shared" if history!="off" else tag if tag in ("l24","shared") else "off",
                     **(dict(history=history,history_threshold=history_threshold) if history!="off" else {}),
+                    **({"target_l0_lut": e._target_l0_lut} if hasattr(e, "_target_l0_lut") else {}),
                     candidate_threshold=threshold,candidate_clock=name.startswith("p_"))
         finally:
             os.environ["TPOT41_FUSE_TARGET_ROWS"]=prev

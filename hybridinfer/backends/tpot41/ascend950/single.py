@@ -21,10 +21,22 @@ class TPOT41Backend:
     startup, tokenizer, request broadcasting and shutdown belong to the caller.
     """
 
-    def __init__(self, runtime):
+    def __init__(self, runtime, model_dir=None):
         if runtime.world != 8:
             raise ValueError("TPOT41 requires exactly eight ranks")
         self.runtime = runtime
+        self.model_dir = model_dir
+        self.prefix = None
+
+    def load_prefix(self, directory, ids):
+        """Install a checked rank-local snapshot for fixed-output replay tests."""
+        if not self.health():
+            raise RuntimeError("closed")
+        from .ds41 import PrefixKV, model_identity
+        self.prefix = None
+        cache = PrefixKV(self.runtime, model_identity(self.model_dir), prefill_chunk=128)
+        cache.load(directory, ids)
+        self.prefix = cache
 
     def health(self):
         return self.runtime is not None
@@ -44,6 +56,15 @@ class TPOT41Backend:
             vocab = runtime.tokenizer.get_vocab_size()
             if max(ids) >= vocab:
                 raise ValueError("token id outside tokenizer vocabulary")
+        if request.get("fixed_replay") is True:
+            if self.prefix is None or limit < 8:
+                raise ValueError("fixed replay requires an installed prefix and >=8 outputs")
+            if len(ids) + self.prefix.pos + limit + 16 > runtime.stop_pos:
+                raise ValueError("replay would exceed TPOT41 capacity")
+            from .replay import request as replay
+            tokens, stats = replay(runtime, self.prefix, ids, limit)
+            return {"token_ids": tokens, "stats": stats, "backend": "tpot41", "mode": "single"}
+        self.prefix = None
         tokens = []
         for chunk, done, stats in runtime.generate_stream(ids, max_new_tokens=limit):
             tokens.extend(chunk)
@@ -57,6 +78,7 @@ class TPOT41Backend:
 
     def close(self):
         if self.runtime is not None:
+            self.prefix = None
             self.runtime.close()
             self.runtime = None
 
@@ -66,11 +88,20 @@ def create(config):
     import torch.distributed as dist
     if not dist.is_initialized() or dist.get_world_size() != 8 or dist.get_backend() != "hccl":
         raise RuntimeError("initialize an eight-rank HCCL group before creating this adapter")
-    from ..sources import engine_class
+    from ..sources import check_upstream_capacity, engine_class, source_root
 
     capacity = config.get("max_seq_len", 526848)
     if type(capacity) is not int or not 17920 <= capacity <= 526848:
         raise ValueError("single mode requires 17920..526848 physical positions")
-    with _index_controls(config.get("optimized", True)):
-        engine = engine_class("single")
-        return TPOT41Backend(engine(config["model_dir"], max_seq_len=capacity))
+    source = config.get("tpot41_source", "single")
+    if source not in ("single", "upstream"):
+        raise ValueError("expected single or upstream sources")
+    control = source == "upstream"
+    if control and config.get("optimized", False) is not False:
+        raise ValueError("upstream requires optimized=False")
+    if control:
+        check_upstream_capacity(source_root(source), capacity)
+    with _index_controls(config.get("optimized", not control)):
+        engine = engine_class(source)
+        path = config["model_dir"]
+        return TPOT41Backend(engine(path, max_seq_len=capacity), path)

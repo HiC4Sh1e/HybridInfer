@@ -44,7 +44,7 @@ HybridInfer/
 
 | 后端和模式 | 调度、KV 与模型边界 | 主要入口 |
 |---|---|---|
-| `tpot41 / single` | 适配器检查单条输入、词表、最大输出和容量。外部 TPOT41 负责预填、连续 KV、草稿、验证及双槽图回放。HybridInfer 汇总 token 和统计 | [single.py](../hybridinfer/backends/tpot41/ascend950/single.py) → [TPOTEngine.generate_stream](https://github.com/HiC4Sh1e/tpot41/blob/0fb8888bcad5bd294aeea3ba1a0138829cc4b93a/engine/backbone.py) |
+| `tpot41 / single` | 适配器检查单条输入、词表、最大输出和容量。外部 TPOT41 负责预填、连续 KV、草稿、验证及双槽图回放。HybridInfer 汇总 token 和统计 | [single.py](../hybridinfer/backends/tpot41/ascend950/single.py) → [TPOTEngine.generate_stream](https://github.com/HiC4Sh1e/tpot41/blob/94dc242ac744428c818ac24dd41c82f1792c2fbc/engine/backbone.py) |
 | `tpot41 / batch` | HybridInfer 维护槽位、前缀、批计划、捕图和输出边界。外部模型和算子执行每层计算 | [ds41_runtime.py](../hybridinfer/backends/tpot41/ascend950/ds41_runtime.py) → [ds41_batch.py](../hybridinfer/backends/tpot41/ascend950/ds41_batch.py) |
 | `vllm-ascend / direct` | HybridInfer 推进单请求、分配页号和提交投机结果。每个 TP rank 执行 vLLM-Ascend 模型前向 | [ds41_single.py](../hybridinfer/models/ds41_single.py) → [rank.py](../hybridinfer/backends/vllm_ascend/ascend950/rank.py) → [steps.py](../hybridinfer/backends/vllm_ascend/ascend950/steps.py) |
 | `vllm-ascend / engine` | 独立控制进程创建完整 vLLM V1，引擎管理 worker、调度、缓存和输出。用于直调精度对照 | [engine.py](../hybridinfer/backends/vllm_ascend/ascend950/engine.py) · [options.py](../hybridinfer/backends/vllm_ascend/ascend950/options.py) |
@@ -55,9 +55,9 @@ HybridInfer/
 
 | 问题 | 在 HybridInfer 查什么 | 算子或具体执行位置 |
 |---|---|---|
-| 单请求 128K 以上的 Gather | [子模块选择](../hybridinfer/backends/tpot41/sources.py)、[实测与门槛](../benchmarks/DS41-CP8.md) | [启动条件](https://github.com/HiC4Sh1e/tpot41/blob/0fb8888bcad5bd294aeea3ba1a0138829cc4b93a/engine/index_options.py) · [候选键压紧](https://github.com/HiC4Sh1e/tpot41/blob/0fb8888bcad5bd294aeea3ba1a0138829cc4b93a/csrc/candidate_keys.h) |
-| 256K 以上历史打分与跨卡交换 | [对照与逐层采样](../benchmarks/ds41_cp8.py) | [40 层内的按轮分派](https://github.com/HiC4Sh1e/tpot41/blob/0fb8888bcad5bd294aeea3ba1a0138829cc4b93a/csrc/fused_target_40l.asc) · [16 位分数交换](https://github.com/HiC4Sh1e/tpot41/blob/0fb8888bcad5bd294aeea3ba1a0138829cc4b93a/csrc/index_cp8.h) |
-| 草稿跨请求差异 | [前序与冷启动自比](../benchmarks/ds41_cold_replay.py) | [JE 路由和 FFN 独立事件](https://github.com/HiC4Sh1e/tpot41/blob/0fb8888bcad5bd294aeea3ba1a0138829cc4b93a/csrc/fused_draft_layer.asc) |
+| 单请求 128K 以上的 Gather | [子模块选择](../hybridinfer/backends/tpot41/sources.py)、[实测与门槛](../benchmarks/DS41-MAIN29.md) | [启动条件](https://github.com/HiC4Sh1e/tpot41/blob/94dc242ac744428c818ac24dd41c82f1792c2fbc/engine/index_options.py) · [候选键压紧](https://github.com/HiC4Sh1e/tpot41/blob/94dc242ac744428c818ac24dd41c82f1792c2fbc/csrc/candidate_keys.h) |
+| 组内历史打分与交换（默认关闭） | [交替对照](../benchmarks/ds41_main29.py) | [40 层内的按轮分派](https://github.com/HiC4Sh1e/tpot41/blob/94dc242ac744428c818ac24dd41c82f1792c2fbc/csrc/fused_target_40l.asc) · [16 位分数交换](https://github.com/HiC4Sh1e/tpot41/blob/94dc242ac744428c818ac24dd41c82f1792c2fbc/csrc/index_cp8.h) |
+| 草稿跨请求差异 | [前序与冷启动自比](../benchmarks/ds41_cold_replay.py) | [JE 路由和 FFN 独立事件](https://github.com/HiC4Sh1e/tpot41/blob/94dc242ac744428c818ac24dd41c82f1792c2fbc/csrc/fused_draft_layer.asc) |
 | 页池预算、物理页映射或槽位复用 | [ds41_pages.py](../hybridinfer/backends/tpot41/ascend950/ds41_pages.py) · [ds41_slots.py](../hybridinfer/backends/tpot41/ascend950/ds41_slots.py) | [ds41_vmm.py](../hybridinfer/backends/tpot41/ascend950/ds41_vmm.py) · [1M 元数据布局](https://github.com/HiC4Sh1e/tpot41/blob/4a145135e314c6e5d6e3f7791c70eb47380f2179/csrc/attn_indexed.asc) |
 | 单请求分块预填及组图 | [前缀与分块](../hybridinfer/backends/tpot41/ascend950/ds41.py) | [图捕获](../hybridinfer/backends/tpot41/ascend950/ds41_prefill_graph.py) · [预填计算](../hybridinfer/backends/tpot41/ascend950/ds41_prefill.py) |
 | 多批 Attention、MoE 和长序列索引 | [批量融合](../hybridinfer/backends/tpot41/ascend950/ds41_fused.py) · [MoE 工作区](../hybridinfer/backends/tpot41/ascend950/ds41_moe.py) | [归约重叠](https://github.com/HiC4Sh1e/tpot41/blob/4a145135e314c6e5d6e3f7791c70eb47380f2179/csrc/normal_batch.h) · [双槽通信](https://github.com/HiC4Sh1e/tpot41/blob/4a145135e314c6e5d6e3f7791c70eb47380f2179/csrc/moe_batch.h) · [V19](https://github.com/HiC4Sh1e/tpot41/blob/4a145135e314c6e5d6e3f7791c70eb47380f2179/csrc/megamla.h) |

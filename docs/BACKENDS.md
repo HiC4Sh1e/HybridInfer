@@ -28,7 +28,7 @@ for model, backend in available_backends():
 
 | 模式 | 目录 | 远端分支 | 固定版本 | 基础版本 |
 |---|---|---|---|---|
-| `single` | `third_party/tpot41` | [release/hybridinfer-4op](https://github.com/HiC4Sh1e/tpot41/tree/release/hybridinfer-4op) | [0fb8888](https://github.com/HiC4Sh1e/tpot41/tree/0fb8888bcad5bd294aeea3ba1a0138829cc4b93a) | `241bc55` |
+| `single` | `third_party/tpot41` | [release/hybridinfer-4op](https://github.com/HiC4Sh1e/tpot41/tree/release/hybridinfer-4op) | [94dc242](https://github.com/HiC4Sh1e/tpot41/tree/94dc242ac744428c818ac24dd41c82f1792c2fbc) | `fa1531f` |
 | `batch` | `third_party/tpot41-batch` | [release/hybridinfer-batch](https://github.com/HiC4Sh1e/tpot41/tree/release/hybridinfer-batch) | [4a14513](https://github.com/HiC4Sh1e/tpot41/tree/4a145135e314c6e5d6e3f7791c70eb47380f2179) | `ace7c32` |
 
 使用 Python 3.10 以上和兼容的 PyTorch。已部署的昇腾环境需要驱动、CANN、bisheng、torch_npu 和权重。不要在两个分支之间复用构建目录。
@@ -65,17 +65,18 @@ finally:
     worker.close()
 ```
 
-[启动参数](https://github.com/HiC4Sh1e/tpot41/blob/0fb8888bcad5bd294aeea3ba1a0138829cc4b93a/engine/index_options.py)在纯 bisheng、四核双图、TP8、B1、T6 的兼容配置生效。设备每轮检查解码位置，含固定的 1024 个系统 token。跨过阈值时无需重捕图。未达到阈值不会执行该轮压紧或跨卡交换，预留容量足够时工作区仍在启动时分配。
+[启动参数](https://github.com/HiC4Sh1e/tpot41/blob/94dc242ac744428c818ac24dd41c82f1792c2fbc/engine/index_options.py)在纯 bisheng、四核双图、TP8、B1、T6 的兼容配置生效。设备每轮检查解码位置，含固定的 1024 个系统 token。跨过阈值时无需重捕图。未达到阈值不会执行该轮压紧或跨卡交换，预留容量足够时工作区仍在启动时分配。
 
 | 物理游标 | 对应用户上下文 | 本轮索引策略 |
 |---|---|---|
 | 小于 132096 | 小于 128K | 本地打分，不共享候选键 |
-| 132096 至 263167 | 128K 至不足 256K | L24 收集 L20 的候选键，L24、L28、L32、L36 各用自己的 Q 和 gain 重选 |
-| 263168 起 | 256K 起 | 保留 Gather，L2、L8、L14、L20 按卡分摊历史点积，交换有序分数码后仍做全局选择 |
+| 132096 起 | 128K 起 | L24 收集本卡两行的 L20 候选键，L24、L28、L32、L36 各用自己的 Q 和 gain 重选 |
 
-[配对数据](../benchmarks/DS41-CP8.md)中，64K 的 Gather 降幅为 0.368%，128K 的 CP8 约 0.12%，两项均未达到 1% 门槛。选择策略按已测长度划分区间。行分摊、候选预填、诊断时钟默认关闭。JE 草稿库通过版本查询决定是否需要恢复工作区。新旧草稿内核的输出可能不同，升级前应做[跨请求自比](../benchmarks/DS41-COLD-REPLAY.md)。
+[新主干的六档实测](../benchmarks/DS41-MAIN29.md)显示，64K 的 Gather 降幅为 0.72%，没有达到 1% 门槛。主干已有原生两行分工，L2、L8、L14、L20 的组内历史分片在 128K 至 512K 均没有额外收益，默认关闭。候选预填、诊断时钟也保持关闭。旧版六行 CP8 的数据保留在[历史报告](../benchmarks/DS41-CP8.md)。JE 草稿库通过版本查询决定是否恢复工作区。
 
-**回退方式**　在所有 rank 设置 `TPOT41_INDEX_HISTORY=off`，保留四层 Gather。传 `optimized=False` 或同时设置 `TPOT41_INDEX_KEYS=off` 和 `TPOT41_INDEX_HISTORY=off` 可回到同一版四核的本地索引。重新启动全部 rank 使配置生效。仅调整门槛时使用 `TPOT41_INDEX_MIN_POS` 和 `TPOT41_HISTORY_MIN_POS`。CP8 的通信异常在请求结束时检查。适配器收齐结果后才返回，直接调用上游流式接口则可能已交付部分 token。发生通信错误时丢弃该请求并重建进程组。
+**回退方式**　在全部 rank 传 `optimized=False` 或设置 `TPOT41_INDEX_KEYS=off TPOT41_INDEX_HISTORY=off`，重启进程组以使用同版四核本地打分。`TPOT41_INDEX_MIN_POS` 按物理位置设置压紧门槛。实验性历史分片需同时指定 `TPOT41_INDEX_HISTORY=all` 和需要的 `TPOT41_HISTORY_MIN_POS`。发生通信错误时丢弃该请求并重建进程组。
+
+**原版对照与复测**　`optimized=False` 仍使用优化分支的 JE 和容量修正。比较原始主干须在独立进程中显式指定 `TPOT41_ROOT`、`tpot41_source="upstream"` 和相应容量。请用[对照生成工具](../tools/prepare_tpot41_control.py)和[复测入口](../benchmarks/ds41_main29.py)。固定输出模式先 `worker.load_prefix(directory, ids)`，再在 `worker.infer` 中传入后缀 token 和 `fixed_replay=True`。这个测量模式会忽略 EOS。普通请求继续按 `generate_stream` 的终止条件输出，切换回普通请求后需重新安装前缀。
 
 ## 4. 多批页池
 
