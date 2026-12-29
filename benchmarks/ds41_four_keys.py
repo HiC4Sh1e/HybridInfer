@@ -47,7 +47,7 @@ class Session:
         self.graphs={"local":e.npu_graphs}
         self.key_targets={"local":e.fused_target_40l}
 
-    def install(self,name,threshold):
+    def install(self,name,threshold,*,history="off",history_threshold=132096):
         from engine.ops_fused import FusedTarget40L
         e=self.engine
         base=self.key_targets["local"]
@@ -57,7 +57,8 @@ class Session:
         try:
             target=FusedTarget40L(e.model.layers,e.normal_attn,e.indexed_attn,e.target_moe,e.reducer,
                     fused_normal_moe=base._normal,fused_indexed_moe=base._indexed,
-                    candidate=tag if tag in ("l24","shared") else "off",
+                    candidate="shared" if history!="off" else tag if tag in ("l24","shared") else "off",
+                    **(dict(history=history,history_threshold=history_threshold) if history!="off" else {}),
                     candidate_threshold=threshold,candidate_clock=name.startswith("p_"))
         finally:
             os.environ["TPOT41_FUSE_TARGET_ROWS"]=prev
@@ -128,7 +129,7 @@ def reduce_max(values):
     return counts.cpu().tolist()
 
 
-def one_probe(w, mode, sample):
+def one_probe(w, mode, sample, *, sources=False):
     target = w.key_targets[mode]
     ws = target.key_ws
     graph = w.reset(1, mode)
@@ -137,6 +138,9 @@ def one_probe(w, mode, sample):
     ticks = []
     track=[]
     saved = {}
+    exchanges = []
+    active = []
+    tails = []
     for j in range(16):
         graph.enqueue(j)
         packet = graph.read(j)
@@ -144,6 +148,14 @@ def one_probe(w, mode, sample):
         if (img[:,:,6] != np.array(LAYERS)[:,None]).any() or (np.diff(img[:,:,:4],axis=2)<0).any():
             raise RuntimeError("invalid stage clocks")
         ticks.append(img[:,:,:4])
+        if sources:
+            tails.append(e.g_tails.contiguous().view(torch.uint8).cpu().numpy().copy())
+            active.append(img[:,0,7].tolist())
+            if not np.all(img[:,:,7]==img[:,0:1,7]):
+                raise RuntimeError("different history modes on AIVs")
+            if getattr(target,"history",()):
+                split = ws[28*MIB+32768:28*MIB+49152].view(torch.int64).cpu().numpy().reshape(8,64,4)
+                exchanges.append(split[:,:,0].copy())
         track.append((packet[0,[0,1,4,5,6,7,8,9]].copy(),e.g_block.cpu().numpy().copy(),
                       torch.stack(pics).cpu().numpy().copy()))
         if j != sample:
@@ -153,7 +165,7 @@ def one_probe(w, mode, sample):
                      draft=e.g_block.cpu().numpy().copy(), picks=torch.stack(pics).cpu().numpy().copy())
         mask=target._indexed.layer_states[20].allowed
         saved["blocks"] = mask[:,:(pos+13)//8].cpu().numpy().copy()
-        packed = img[:,0,7].tolist()
+        packed = (img[:,0,7]==1).tolist()
         saved["active"] = [l for l,x in zip(LAYERS,packed) if x]
         if any(packed):
             p = ws[:4096].view(torch.int32).cpu().numpy()
@@ -173,6 +185,9 @@ def one_probe(w, mode, sample):
             off=29*MIB+i*6*527360*4
             x=ws[off:off+6*pad*4].view(torch.int32).reshape(6,pad)[:,:size//ratio].cpu().numpy()
             if l<24:
+                if sources:
+                    saved.setdefault("source",[]).append(
+                        np.concatenate([x[r,:(pos+r+1)//ratio] for r in range(6)]))
                 continue
             for row in range(6):
                 v=x[row, :size-5+row]
@@ -181,6 +196,10 @@ def one_probe(w, mode, sample):
         saved["scores"]=scores
     e.reducer.check()
     saved["track"]=track
+    if sources:
+        saved["paths"]=active
+        saved["tails"]=tails
+        saved["exchanges"]=np.stack(exchanges) if exchanges else np.stack(ticks)[:,:,:,2].copy()
     return saved,np.stack(ticks)
 
 
