@@ -29,6 +29,54 @@ def summarize(rows, length):
                 trajectories=sorted({trajectory(r) for r in rows}))
 
 
+def key_checks(rows, n, samples, order, workspace_bytes):
+    """Audit count, position and outcome of every diagnostic, including warmup."""
+    events = [r for r in rows if r.get("length") == n]
+    checks = [r for r in events if r["event"] == "key_audit"]
+    expected = ["local", "l24", "shared", "shared", "group"]
+    if n == 131072:
+        expected.append("shared")
+    require([r["variant"] for r in checks] == expected, "missing or reordered T6 diagnostics")
+    for index, row in enumerate(checks):
+        crossing = index == 5
+        active = [] if n < 131072 or row["variant"] == "local" else [24, 28, 32, 36]
+        if row["variant"] == "l24":
+            active = active[:1]
+        require(row["steps"] == 16 and row["crossing"] == crossing and row["sample"] == int(crossing)
+                and row["active"] == active and row["ok"] and row["differences"] == [0]*19
+                and row["compared_codes"] > 0, "failed T6 diagnostic")
+        require(132096 <= row["pos"] <= 132101 if crossing else row["pos"] == n+1024,
+                "wrong snapshot position")
+        if active:
+            require(0 < row["union_blocks"] <= 8*4096 and row["union_blocks"] <= row["padded_blocks"] <= 8*4608
+                    and 0 <= 8*row["union_blocks"]-row["key_records"]-row["rolled"] <= 8*7
+                    and 1 <= row["kept"] <= 6 and 0 <= row["restored"] <= row["rolled"]
+                    and row["rolled"] <= sum(max(0, 2*(i%3)+2-row["kept"]) for i in range(8)),
+                    "invalid gather counts")
+        else:
+            require(row["key_records"] == row["union_blocks"] == row["padded_blocks"] == row["rolled"] == row["restored"] == 0, "unexpected gather")
+    summary = dict(workspace_bytes=workspace_bytes, probes=checks)
+    require(len({trajectory(x) for group in samples.values() for x in group}) == 1, "acceptance drift")
+    picks = [r for r in events if r["event"] == "prefill_indices"]
+    questions = [119, 93] if rows[0]["probes"] and n >= 65536 else []
+    expected_picks = [0, *questions] if n >= 65536 else []
+    require([r["question"] for r in picks] == expected_picks, "missing or unexpected sparse prefill")
+    probes = [r for r in events if r["event"] == "sparse_probe"]
+    require([r["question"] for r in probes] == questions and all(
+        r["ok"] and r["hits"] == n-128 and r["tokens"] == 1024 for r in probes), "invalid question probes")
+    for p in picks:
+        require(p["ok"] and p["ids_per_rank"] == 4*128*512 and p["diff"] == [0]*4
+                and 1 <= p["tile_rows"] <= 16 and p["products"] == 4*((127//p["tile_rows"])+1),
+                "invalid sparse prefill selection")
+    if picks:
+        require(all(order[rep] == (["optimized", "sparse"] if rep%2 else ["sparse", "optimized"])
+                    for rep in order), "unpaired prefill")
+        dense, sparse = ([x["ttft_ms"] for x in samples[name][1:]] for name in ("optimized", "sparse"))
+        summary.update(prefill=picks[0], questions=probes, ttft_gain=1-mean(sparse)/mean(dense),
+                       wins=sum(y < x for x,y in zip(dense, sparse, strict=True)))
+    return summary
+
+
 def audit(rows):
     head = rows[0]
     require(head["event"] == "loaded" and head["graphs"] == 2 and head["ranks"] == 8
@@ -44,11 +92,17 @@ def audit(rows):
     require(len(set(head["lengths"])) == len(head["lengths"]) and set(head["lengths"]) <= set(LENGTHS),
             "unexpected length")
     resident = any(r["event"] == "captured" for r in rows)
-    variants = ["local", "shared", "group"] if resident else [head["mode"]]
+    diagnostic = head.get("audit_keys", False)
+    if diagnostic:
+        require(not resident and head["mode"] == "optimized" and head["repeats"] >= 3
+                and head["workspace_bytes"] in (11 << 20, 29 << 20), "invalid key audit configuration")
     require(not resident or head["mode"] == "local", "missing local control")
     result = dict(flags=head["flags"], mode=head["mode"], options=head["options"], startup_s=head["startup_s"],
                   capacity=head["capacity"], cases={}, probes={})
     for n in head["lengths"]:
+        variants = ["local", "shared", "group"] if resident else [head["mode"]]
+        if diagnostic and n >= 65536:
+            variants.append("sparse")
         prefix, = [r for r in rows if r["event"] == "prefix" and r["length"] == n]
         require(prefix["expected"] == GOLD, "changed output reference")
         samples, order = defaultdict(list), defaultdict(list)
@@ -69,6 +123,8 @@ def audit(rows):
         item = dict(prompt=prefix["prompt"], prefix=prefix["prefix"],
                     variants={k: summarize(v[1:], n) for k,v in samples.items()},
                     warmup={k: summarize(v[:1], n) for k,v in samples.items()})
+        if diagnostic:
+            item["key_audit"] = key_checks(rows, n, samples, order, head["workspace_bytes"])
         if resident:
             for a,b in (("local","shared"), ("shared","group"), ("local","group")):
                 same = len({trajectory(r) for name in (a,b) for r in samples[name]}) == 1
@@ -101,6 +157,9 @@ def compare(base, trial, name):
         a, b = x["variants"][base["mode"]], y["variants"][name]
         paths = a["trajectories"] + b["trajectories"] + x["warmup"][base["mode"]]["trajectories"]
         paths += y["warmup"][name]["trajectories"]
+        if "key_audit" in x and "key_audit" in y:
+            require(x["key_audit"].get("questions") == y["key_audit"].get("questions"),
+                    "different long-context output or acceptance")
         comparisons[n] = dict(tpot_gain=1-b["tpot_ms"]/a["tpot_ms"],
                               itl_gain=1-b["itl_ms"]/a["itl_ms"], same_rounds=len(set(paths)) == 1)
     probes = {}

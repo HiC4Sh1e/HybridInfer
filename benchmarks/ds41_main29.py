@@ -54,7 +54,9 @@ def run(args):
                     e.draft_moe.use_mx4_direct, len(e.npu_graphs) == 2]
         if not all(features):
             raise RuntimeError(f"wrong graph {features}")
-        emit("loaded", startup_s=(clock()-start)/1e9, ranks=8, graphs=len(e.npu_graphs),
+        workspace = getattr(e.fused_target_40l, "key_ws", None)
+        emit("loaded", workspace_bytes=0 if workspace is None else workspace.numel(),
+             audit_keys=args.audit_keys, probes=args.probes, startup_s=(clock()-start)/1e9, ranks=8, graphs=len(e.npu_graphs),
              options=str(getattr(e, "index_options", None)),
              flags={k: v for k,v in os.environ.items() if k.startswith("TPOT41_") and k != "TPOT41_ROOT"},
              output_tokens=args.tokens, repeats=args.repeats, capacity=capacity, lengths=args.lengths)
@@ -68,6 +70,12 @@ def run(args):
             session.install("shared", 65536)
             session.install("group", 65536, history="all", history_threshold=132096)
             emit("captured", keys=65536, group=132096)
+        if args.audit_keys:
+            if __package__:
+                from . import ds41_key_audit as keys
+            else:
+                import ds41_key_audit as keys
+            diagnostics = keys.install(e, args.model_dir)
         expected = repeat_reference(args.tokens)
         for length in args.lengths:
             full, archived = comparison_input(args.model_dir, args.tpot41, length)
@@ -83,11 +91,19 @@ def run(args):
             emit("prefix", length=length, install_s=(clock()-t0)/1e9, prompt=digest(full),
                  prefix=digest(prefix), expected=digest(expected))
             variants = ["local", "shared", "group"] if session else [args.mode]
+            if args.audit_keys:
+                diagnostics.cache = worker.prefix
+                if length >= 65536:
+                    if not keys.audit_prefill(diagnostics, length, suffix, emit):
+                        raise ValueError("sparse prefill picks differ")
+                    variants.append("sparse")
             for rep in range(args.repeats+1):
                 # Forward/reverse produces a balanced pair order for every contrast.
                 for order, name in enumerate(variants if rep % 2 else reversed(variants)):
                     if session:
                         session.use(name)
+                    if args.audit_keys:
+                        keys.set_sparse(e, name == "sparse")
                     sync()
                     words, data = infer(worker, suffix, args.tokens)
                     ok = words == expected and data["hits"] == length-128
@@ -97,6 +113,14 @@ def run(args):
                          **data)
                     if not ok:
                         raise ValueError("repeated sequence or prefix failed the reference")
+            if args.audit_keys:
+                keys.set_sparse(e, False)
+                keys.audit_decode(diagnostics, length, suffix, emit)
+                if length + BASE == e.index_options.position:
+                    keys.audit_decode(diagnostics, length, suffix, emit, crossing=True)
+                if args.probes and length >= 65536:
+                    for tail in alternate_suffixes(args.model_dir, suffix):
+                        keys.check_question(diagnostics, worker, suffix, tail, args.tokens, emit)
             if length == 6144 and args.probes:
                 for tail in alternate_suffixes(args.model_dir, suffix):
                     sync()
@@ -119,7 +143,11 @@ def main():
     p.add_argument("--tokens", type=int, choices=(1024,), default=MIN_OUTPUT)
     p.add_argument("--probes", action="store_true")
     p.add_argument("--compare", action="store_true", help="local, shared, group in alternating order")
+    p.add_argument("--audit-keys", action="store_true",
+                   help="check TP8 diagnostic libraries and pair dense/sparse 128-token prefill")
     args = p.parse_args()
+    if args.audit_keys and (args.mode != "optimized" or args.repeats < 3):
+        p.error("candidate key audit requires optimized mode and >=3 pairs")
     if args.compare and (args.mode != "local" or args.repeats < 3 or args.probes):
         p.error("resident comparison requires local mode, >=3 pairs and no probes")
     if (args.output.exists() or len(set(args.lengths)) != len(args.lengths)

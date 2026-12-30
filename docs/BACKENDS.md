@@ -29,7 +29,7 @@ for model, backend in available_backends():
 
 | 模式 | 目录 | 远端分支 | 固定版本 | 基础版本 |
 |---|---|---|---|---|
-| `single` | `third_party/tpot41` | [release/hybridinfer-4op](https://github.com/HiC4Sh1e/tpot41/tree/release/hybridinfer-4op) | [94dc242](https://github.com/HiC4Sh1e/tpot41/tree/94dc242ac744428c818ac24dd41c82f1792c2fbc) | `fa1531f` |
+| `single` | `third_party/tpot41` | [release/hybridinfer-4op](https://github.com/HiC4Sh1e/tpot41/tree/release/hybridinfer-4op) | [aeb877d](https://github.com/HiC4Sh1e/tpot41/tree/aeb877d25baa3c81a566b370575fb8c9cb900557) | `fa1531f` |
 | `batch` | `third_party/tpot41-batch` | [release/hybridinfer-batch](https://github.com/HiC4Sh1e/tpot41/tree/release/hybridinfer-batch) | [4a14513](https://github.com/HiC4Sh1e/tpot41/tree/4a145135e314c6e5d6e3f7791c70eb47380f2179) | `ace7c32` |
 
 使用 Python 3.10 以上和兼容的 PyTorch。已部署的昇腾环境需要驱动、CANN、bisheng、torch_npu 和权重。不要在两个分支之间复用构建目录。
@@ -66,7 +66,7 @@ finally:
     worker.close()
 ```
 
-[启动参数](https://github.com/HiC4Sh1e/tpot41/blob/94dc242ac744428c818ac24dd41c82f1792c2fbc/engine/index_options.py)在纯 bisheng、四核双图、TP8、B1、T6 的兼容配置生效。设备每轮检查解码位置，含固定的 1024 个系统 token。跨过阈值时无需重捕图。未达到阈值不会执行该轮压紧或跨卡交换，预留容量足够时工作区仍在启动时分配。
+[启动参数](https://github.com/HiC4Sh1e/tpot41/blob/aeb877d25baa3c81a566b370575fb8c9cb900557/engine/index_options.py)在纯 bisheng、四核双图、TP8、B1、T6 的兼容配置生效。设备每轮检查解码位置，含固定的 1024 个系统 token。跨过阈值时无需重捕图。未达到阈值不会执行该轮压紧或跨卡交换，预留容量足够时工作区仍在启动时分配。
 
 | 物理游标 | 对应用户上下文 | 本轮索引策略 |
 |---|---|---|
@@ -75,7 +75,9 @@ finally:
 
 [新主干的六档实测](../benchmarks/DS41-MAIN29.md)显示，64K 的 Gather 降幅为 0.72%，没有达到 1% 门槛。主干已有原生两行分工，L2、L8、L14、L20 的组内历史分片在 128K 至 512K 均没有额外收益，默认关闭。候选预填、诊断时钟也保持关闭。旧版六行 CP8 的数据保留在[历史报告](../benchmarks/DS41-CP8.md)。JE 草稿库通过版本查询决定是否恢复工作区。
 
-**回退方式**　在全部 rank 传 `optimized=False` 或设置 `TPOT41_INDEX_KEYS=off TPOT41_INDEX_HISTORY=off`，重启进程组以使用同版四核本地打分。`TPOT41_INDEX_MIN_POS` 按物理位置设置压紧门槛。实验性历史分片需同时指定 `TPOT41_INDEX_HISTORY=all` 和需要的 `TPOT41_HISTORY_MIN_POS`。发生通信错误时丢弃该请求并重建进程组。
+正式候选键工作区每卡 11 MiB，诊断图仍需独立的时钟和分数快照。要同时试用 B1、128 token 的候选预填与上述解码策略，在每个 rank 启动前设置 `TPOT41_INDEX_PREFILL=1 TPOT41_INDEX_KEYS=shared TPOT41_INDEX_MIN_POS=132096`。单独指定 `TPOT41_INDEX_PREFILL=1` 会退出自动解码配置。预填在物理宽度至少 65536 且对齐 8 个位置时生效，按候选宽度最多 16 行一组打分。详见[验证报告](../benchmarks/DS41-KEYS30.md)。恢复默认时同时取消这三个变量并重启。
+
+**回退方式**　在全部 rank 传 `optimized=False` 或设置 `TPOT41_INDEX_KEYS=off TPOT41_INDEX_HISTORY=off TPOT41_INDEX_PREFILL=0`，重启进程组以使用同版四核本地打分。`TPOT41_INDEX_MIN_POS` 按物理位置设置压紧门槛。实验性历史分片需同时指定 `TPOT41_INDEX_HISTORY=all` 和需要的 `TPOT41_HISTORY_MIN_POS`。发生通信错误时丢弃该请求并重建进程组。
 
 **原版对照与复测**　`optimized=False` 仍使用优化分支的 JE 和容量修正。比较原始主干须在独立进程中显式指定 `TPOT41_ROOT`、`tpot41_source="upstream"` 和相应容量。请用[对照生成工具](../tools/prepare_tpot41_control.py)和[复测入口](../benchmarks/ds41_main29.py)。固定输出模式先 `worker.load_prefix(directory, ids)`，再在 `worker.infer` 中传入后缀 token 和 `fixed_replay=True`。这个测量模式会忽略 EOS。普通请求继续按 `generate_stream` 的终止条件输出，切换回普通请求后需重新安装前缀。
 

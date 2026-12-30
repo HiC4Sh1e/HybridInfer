@@ -1,5 +1,11 @@
 # HybridInfer 演进记录
 
+## 2026-12-30 · 候选键两行验证和 B1 预填分块
+
+单请求依赖更新至 [TPOT41 aeb877d](https://github.com/HiC4Sh1e/tpot41/commit/aeb877d25baa3c81a566b370575fb8c9cb900557)。正式候选键工作区从每卡 29 MiB 降到 11 MiB。候选预填按选中块数分组，一次最多 16 行。旧六行打包与五核单图脚本已由四核双图替代，诊断改为按卡核对两行键值，区分验证器已提交和回滚的位置。
+
+[八卡复测与复现](benchmarks/DS41-KEYS30.md)覆盖 6K 到 512K。对照上一版候选路径，64K 至 512K 的候选预填 TTFT 降低 10.87% 至 25.46%。默认解码的 TPOT 变化在 −0.23% 至 +0.06% 之间。候选预填保留显式开关，解码门槛、多批后端与 vLLM-Ascend 保持原配置。
+
 ## 2026-12-29 · 纯 CPU 后端与 TPOT41 离线计时
 
 旧本地执行引擎迁入 [backends/cpu](hybridinfer/backends/cpu/)，由 `model="local", backend="cpu"` 选择。保留旧的 Engine 和 HybridRSI 单请求入口，增加不等长批量输入、逐槽命中与 CPU 实测统计。分块预填、连续调度、前缀页写时复制和快照恢复继续沿用共享模块。[55 组迁移核对](benchmarks/data/cpu-backend.json)覆盖 214,016 个输出 token，全部与独立参考一致。

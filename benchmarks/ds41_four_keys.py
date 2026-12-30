@@ -11,11 +11,13 @@ import torch
 import torch.distributed as dist
 
 if __package__:
+    from .ds41_key_layout import check_gather, owned_rows
     from .ds41_stock_1k import baseline_env
     from .ds41_stock_1k import (BASE, MIN_OUTPUT, VERSIONS, PrefixKV, capture, check_graph, comparison_input,
                                digest, flags, model_identity, repeat_reference, request, sync, validate,
                                alternate_suffixes, packet_cursor)
 else:
+    from ds41_key_layout import check_gather, owned_rows
     from ds41_stock_1k import baseline_env
     from ds41_stock_1k import (BASE, MIN_OUTPUT, VERSIONS, PrefixKV, capture, check_graph, comparison_input,
                                digest, flags, model_identity, repeat_reference, request, sync, validate,
@@ -137,71 +139,107 @@ def reduce_max(values):
     return counts.cpu().tolist()
 
 
+def _snapshot(target, img, step, saved, sources):
+    pos = int(img[4,0,4])
+    rows = saved["rows"]
+    native = len(rows) == 2
+    ws = target.key_ws
+    saved.update(pos=pos, target=step[0], draft=step[1], picks=step[2])
+    state = target._indexed.layer_states[20]
+    mask = state.allowed[rows.start:rows.stop, :(pos+rows.stop+7)//8]
+    saved["blocks"] = mask.contiguous().cpu().numpy().copy()
+    if not np.all(img[:, :, 4:6] == img[:, :1, 4:6]) or not np.all(img[:, 0, 4] == pos):
+        raise ValueError("probe cursor mismatch")
+    packed = (img[:,0,7]==1).tolist()
+    saved["active"] = [l for l,x in zip(LAYERS,packed) if x]
+    if any(packed):
+        p = ws[:4096].view(torch.int32).cpu().numpy()
+        if int(p[514]) != pos or not 0 < p[513] <= (4608 if native else 12800):
+            raise ValueError("invalid packed header")
+        saved["padded"] = int(p[513])
+        saved["union"] = int(p[1:512:8].sum())
+        ids = ws[4096:4096+4*int(p[513])].view(torch.int32).cpu().numpy()
+        if native:
+            keep = int(step[0][:2].view(np.int32)[1])
+            saved["gathered"], saved["rolled"], saved["restored"] = check_gather(
+                ws, state, pos, rows, saved["blocks"], p, ids, keep)
+        offsets=(ids[:,None]*8+np.arange(8)).reshape(-1)
+    else:
+        saved["padded"] = saved["union"] = 0
+    # Keep only valid score codes and original IDs. Padding holes are -1.
+    scores=[]
+    for i,l in enumerate(LAYERS):
+        pad = target._indexed.layer_states[l].pad
+        score_pos = int(img[i,0,5])
+        if score_pos != (int(p[512]) if packed[i] else pos):
+            raise ValueError("invalid score cursor")
+        ratio=2 if l<20 else 1
+        off=29*MIB+i*6*527360*4
+        plane = ws[off:off+6*pad*4].view(torch.int32).reshape(6, pad)
+        x = plane[rows.start:rows.stop, :(score_pos+rows.stop)//ratio].contiguous().cpu().numpy()
+        if l<24:
+            if sources:
+                saved.setdefault("source",[]).append(
+                    np.concatenate([x[k, :(pos+r+1)//ratio] for k, r in enumerate(rows)]))
+            continue
+        for k, row in enumerate(rows):
+            v = x[k, :score_pos+row+1]
+            keep = np.flatnonzero(v >= 0)
+            logical = offsets[keep] if packed[i] else keep
+            if native:
+                visible = np.repeat(saved["blocks"][k] > 0, 8)[:pos+row+1]
+                if not np.array_equal(logical, np.flatnonzero(visible)):
+                    raise ValueError("score validity disagrees with L20")
+            scores.append((logical, v[keep]))
+    saved["scores"]=scores
+
+
 def one_probe(w, mode, sample, *, sources=False):
     target = w.key_targets[mode]
     ws = target.key_ws
+    rows = owned_rows(target.lib.tp41_candidate_abi(), dist.get_rank())
+    native = len(rows) == 2
     graph = w.reset(1, mode)
     e = w.engine
     pics = [e.model.layers[i].attn._state["picks"] for i in LAYERS]
     ticks = []
     track=[]
-    saved = {}
+    saved = {"rows": rows, "gathered": 0, "rolled": 0, "restored": 0}
     exchanges = []
     active = []
     tails = []
+    cursor = w.start[0]
     for j in range(16):
         graph.enqueue(j)
         packet = graph.read(j)
         img = ws[28*MIB:28*MIB+32768].view(torch.int64).cpu().numpy().reshape(8,64,8).copy()
         if (img[:,:,6] != np.array(LAYERS)[:,None]).any() or (np.diff(img[:,:,:4],axis=2)<0).any():
             raise RuntimeError("invalid stage clocks")
+        if native:
+            field, keep, accepted = packet[0, :2].view(np.int32)[:3].tolist()
+            if not np.all(img[:, :, 4] == cursor):
+                raise ValueError("T6 cursor does not match the replay")
+            cursor = packet_cursor(cursor, field, keep, accepted, True)
         ticks.append(img[:,:,:4])
         if sources:
             tails.append(e.g_tails.contiguous().view(torch.uint8).cpu().numpy().copy())
             active.append(img[:,0,7].tolist())
             if not np.all(img[:,:,7]==img[:,0:1,7]):
                 raise RuntimeError("different history modes on AIVs")
-            if getattr(target,"history",()):
+            if not native and getattr(target,"history",()):
                 split = ws[28*MIB+32768:28*MIB+49152].view(torch.int64).cpu().numpy().reshape(8,64,4)
                 exchanges.append(split[:,:,0].copy())
         track.append((packet[0,[0,1,4,5,6,7,8,9]].copy(),e.g_block.cpu().numpy().copy(),
                       torch.stack(pics).cpu().numpy().copy()))
         if j != sample:
             continue
-        pos = int(img[4,0,4])
-        saved.update(pos=pos, target=packet[0,[0,1,4,5,6,7,8,9]].copy(),
-                     draft=e.g_block.cpu().numpy().copy(), picks=torch.stack(pics).cpu().numpy().copy())
-        mask=target._indexed.layer_states[20].allowed
-        saved["blocks"] = mask[:,:(pos+13)//8].cpu().numpy().copy()
-        packed = (img[:,0,7]==1).tolist()
-        saved["active"] = [l for l,x in zip(LAYERS,packed) if x]
-        if any(packed):
-            p = ws[:4096].view(torch.int32).cpu().numpy()
-            assert int(p[514]) == pos and int(p[513]) <= 12800
-            saved["padded"] = int(p[513])
-            saved["union"] = int(p[1:512:8].sum())
-            ids = ws[4096:4096+4*int(p[513])].view(torch.int32).cpu().numpy()
-            offsets=(ids[:,None]*8+np.arange(8)).reshape(-1)
-        else:
-            saved["padded"] = saved["union"] = 0
-        # Keep only valid score codes and original IDs. Padding holes are -1.
-        scores=[]
-        for i,l in enumerate(LAYERS):
-            pad = target._indexed.layer_states[l].pad
-            size=int(img[i,0,5])+6
-            ratio=2 if l<20 else 1
-            off=29*MIB+i*6*527360*4
-            x=ws[off:off+6*pad*4].view(torch.int32).reshape(6,pad)[:,:size//ratio].cpu().numpy()
-            if l<24:
-                if sources:
-                    saved.setdefault("source",[]).append(
-                        np.concatenate([x[r,:(pos+r+1)//ratio] for r in range(6)]))
-                continue
-            for row in range(6):
-                v=x[row, :size-5+row]
-                keep=np.flatnonzero(v>=0)
-                scores.append((offsets[keep] if packed[i] else keep, v[keep]))
-        saved["scores"]=scores
+        failure = None
+        try:
+            _snapshot(target, img, track[-1], saved, sources)
+        except (ValueError, IndexError) as exc:
+            failure = exc
+        if not all_ok(failure is None):
+            raise ValueError("inconsistent TP8 score snapshot") from failure
     e.reducer.check()
     saved["track"]=track
     if sources:
@@ -217,15 +255,18 @@ def compare_shadow(ref,b):
             int(not np.array_equal(ref["blocks"],b["blocks"])),
             int(np.count_nonzero(ref["picks"] != b["picks"]))]
     checked = 0
+    width = len(ref["rows"])
+    if ref["rows"] != b["rows"] or len(ref["scores"]) != 4*width or len(b["scores"]) != 4*width:
+        raise ValueError("incompatible probe images")
     for i in range(4):
         invalid = 0
-        for r in range(6):
-            x,y=ref["scores"][6*i+r],b["scores"][6*i+r]
+        for r in range(width):
+            x,y=ref["scores"][width*i+r],b["scores"][width*i+r]
             checked+=len(x[0])
             invalid+=int(not np.array_equal(x[0],y[0]) or not np.array_equal(x[1],y[1]))
         diff.append(invalid)
     for t in (0,1,2):
-        diff.append(sum(int(np.count_nonzero(a[t]!=b[t])) for a,b in zip(ref["track"],b["track"])))
+        diff.append(sum(int(np.count_nonzero(a[t]!=b[t])) for a,b in zip(ref["track"],b["track"],strict=True)))
     diff=reduce_max(diff)
     return diff,checked
 
@@ -245,13 +286,13 @@ def probe(w, mode, n, sample, emit, folder):
     y,_=compare_shadow(images[1][0],images[3][0])
     emit("shadow_pair",length=n,mode=mode,aa=aa,bb=bb,ab=[x,y],
          draft_digests=[digest(m[0]["draft"].reshape(-1).tolist()) for m in images],
-         ok=not any(x+y))
+         ok=not any(aa+bb+x+y))
     diff=[max(p,q) for p,q in zip(x,y)]
     b=images[2][0]
     t0=np.concatenate([m[1] for m in images[:2]])
     t1=np.concatenate([m[1] for m in images[2:]])
     np.savez_compressed(folder/f"ticks-{n}-{mode}-{dist.get_rank()}.npz",local=t0,test=t1)
-    ok=not any(diff) and all_ok(b["active"]==([24] if mode=="l24" else [24,28,32,36]))
+    ok=not any(aa+bb+diff) and all_ok(b["active"]==([24] if mode=="l24" else [24,28,32,36]))
     stat=[]
     for ticks in (t0,t1):
         dt=np.diff(ticks.max(axis=2),axis=-1)

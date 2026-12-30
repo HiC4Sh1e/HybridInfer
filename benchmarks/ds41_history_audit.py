@@ -25,6 +25,8 @@ def same_rank_digest(values):
 def audit(w, n, emit, samples=(0,1), native=False):
     """Use the diagnostic local graph only, never a compressed score plane."""
     state = w.key_targets["p_local"]
+    if state.lib.tp41_candidate_abi() not in (202, 212):
+        raise ValueError("six-row history reference only. Use ds41_main29.py --audit-keys for native TP8")
     graph = w.reset(1,"p_local")
     ws = state.key_ws
     passed = True
