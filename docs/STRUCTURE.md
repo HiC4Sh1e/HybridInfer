@@ -28,7 +28,9 @@ HybridInfer/
 │   └── ds41*.py、tpot41_backend.py   四个兼容入口，指向同一份实现
 ├── third_party/
 │   ├── tpot41/                       四核双图子模块
-│   └── tpot41-batch/                 1M 页池与多批算子子模块
+│   ├── tpot41-batch/                 1M 页池与多批算子子模块
+│   ├── vllm-ascend/                  DS41 执行器和 Worker V2 插件
+│   └── ascend-dsv41-kernels/          QLI-CP8、Track F、DSpark 和 AscendC 源码
 ├── tools/
 │   ├── check_tpot41.py               检查子模块、导入路径和重点库文件
 │   ├── tpot41/ascend950/             独立打点版本使用的补丁
@@ -69,5 +71,5 @@ HybridInfer/
 
 1. 新硬件在对应 `backends/<后端>/<硬件>/` 下提供 `create(config)`。在工厂为该后端注册硬件名，扩展[路由测试](../tests/test_backend_routes.py)。保持驱动、设备分配和算子加载延迟到构造阶段。
 2. TPOT41 的模型、C++ 和 Ascend C 优化在相应外部仓库分支提交。先推送子仓，再更新本仓的 Git 子模块提交和本页链接。直接更新远程分支不会修改已固定的版本。
-3. 外部 vLLM 依赖在独立副本上准备。[准备脚本](../benchmarks/prepare_vllm_ds41.py)按版本选择补丁。FP4 行布局工具只用于实验，默认不修改路由求和顺序。
+3. vLLM-Ascend 插件与算子同时固定在主仓。更新时核对[兼容性记录](../benchmarks/DS41-DEPENDENCIES.md)和两处子模块提交，在独立副本上准备环境。[准备脚本](../benchmarks/prepare_vllm_ds41.py)按版本选择补丁。FP4 行布局工具只用于实验，默认不修改路由求和顺序。
 4. 新实验放在 `hybridinfer/experiments/` 或 `benchmarks/`。对照要显式选择原始开关，记录版本、设备、命中率、输出长度、逐轮投机和冷启动。用 [HybridRSI](https://github.com/HiC4Sh1e/HybridRSI) 做外环迭代，稳定结果记入 [EVOLUTION.md](../EVOLUTION.md)。

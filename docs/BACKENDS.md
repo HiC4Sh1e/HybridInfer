@@ -107,6 +107,8 @@ finally:
 
 ## 5. vLLM-Ascend
 
+`direct` 和 `engine` 共用一对源码。使用 `git submodule update --init third_party/vllm-ascend third_party/ascend-dsv41-kernels` 取回[插件](https://github.com/HiC4Sh1e/vllm-ascend/tree/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1)和[算子](https://github.com/HiC4Sh1e/ascend-dsv41-kernels/tree/6c293e996687e56f7deac5209aae749a43646106)，按[构建说明](VLLM-ASCEND.md)配置 vLLM 0.35.0。主仓记录源码版本，Python 仍从当前环境加载包。若切换分支，请重新编译并启动新进程。
+
 ```python
 from hybridinfer import create
 

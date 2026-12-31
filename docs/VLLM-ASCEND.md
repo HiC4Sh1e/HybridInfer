@@ -8,15 +8,16 @@ HybridInfer 通过 `model="ds41", backend="vllm-ascend", mode="engine"` 启动�
 
 ## 1. 版本选择
 
-已将[原始分支](https://github.com/linfeng-yuan/vllm-ascend/tree/feat/dsv41-low-latency-tp8)按提交历史复制到[个人分支](https://github.com/HiC4Sh1e/vllm-ascend/tree/feat/dsv41-low-latency-tp8)。相对 `96e218c8f` 的 6 个提交修改 31 个文件。两个仓库必须按功能配对，详见[引擎调用点](https://github.com/HiC4Sh1e/vllm-ascend/tree/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency)和[算子包](https://github.com/HiC4Sh1e/ascend-dsv41-kernels/tree/ebcaa045d20c26459905b32e46478d03c4ae1f91/src/dsv41_kernels)。
+当前用 [vLLM-Ascend `2fc94e5`](https://github.com/HiC4Sh1e/vllm-ascend/tree/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1) 配合 [ascend-dsv41-kernels `6c293e9`](https://github.com/HiC4Sh1e/ascend-dsv41-kernels/tree/6c293e996687e56f7deac5209aae749a43646106)。直调和整引擎对照共用这两个 Git 子模块。vLLM 本体仍由运行环境提供。上游专用解码已切换到 Resident BS1，单独同步在 [upstream/dsv41-low-latency-tp8](https://github.com/HiC4Sh1e/vllm-ascend/tree/upstream/dsv41-low-latency-tp8)。[版本复测](../benchmarks/DS41-DEPENDENCIES.md)说明了保留旧插件和长上下文能力的原因。
 
 | 组合 | 引擎实现 | 算子版本 | 可用范围 |
 |---|---|---|---|
-| 默认 `track_f` | `2fc94e5c3` 保留执行器、预填、Engram 修正，只将 `low_latency/attention.py`、`fused_layer.py` 对齐到 [bfbb08575](https://github.com/HiC4Sh1e/vllm-ascend/commit/bfbb08575e75e717da179ca889144da49bbbb918) | [指定仓库 main 的 ebcaa045](https://github.com/HiC4Sh1e/ascend-dsv41-kernels/commit/ebcaa045d20c26459905b32e46478d03c4ae1f91) | 72 个静态导入通过。34 列组描述符。适合先验证 6K、16K。算子要求 32 个 Cube 核和 64 个 Vector 核 |
-| 可选 `qli_cp8` | 完整 `2fc94e5c3` | [原作者 ascendc 的 208b2fce](https://github.com/linfeng-yuan/ascend-dsv41-kernels/commit/208b2fce96e35efc4bd0bccdf56547b6b6b9607a) | 75 个静态导入通过。增加 38 列 C1 消费者描述符、长上下文 QLI-CP8 和可选 AscendC AOT。设备探测允许 32/64 或 36/72 |
+| 默认 `pinned` | 完整 `2fc94e5` | `6c293e9`，基于 `91ca706` | 75 个导入通过，接口为 `qli_cp8`。C2 参数修复和 `ui32` 类型映射已在源码中，算子无需补丁 |
+| 历史 `track_f` | `2fc94e5c3` 保留执行器、预填、Engram 修正，只将 `low_latency/attention.py`、`fused_layer.py` 对齐到 [bfbb08575](https://github.com/HiC4Sh1e/vllm-ascend/commit/bfbb08575e75e717da179ca889144da49bbbb918) | [旧版 ebcaa045](https://github.com/HiC4Sh1e/ascend-dsv41-kernels/commit/ebcaa045d20c26459905b32e46478d03c4ae1f91) | 72 个静态导入通过。34 列组描述符。适合先验证 6K、16K。算子要求 32 个 Cube 核和 64 个 Vector 核 |
+| 历史 `qli_cp8` | 完整 `2fc94e5c3` | [原作者 ascendc 的 208b2fce](https://github.com/linfeng-yuan/ascend-dsv41-kernels/commit/208b2fce96e35efc4bd0bccdf56547b6b6b9607a) | 75 个静态导入通过。需在独立副本应用历史补丁。增加 38 列 C1 消费者描述符、长上下文 QLI-CP8 和可选 AscendC AOT。设备探测允许 32/64 或 36/72 |
 | 不兼容 | 完整 `2fc94e5c3` | `ebcaa045` | 缺 3 个入口及 3 个关键字参数，工厂在权重加载前报错 |
 
-两版包均声明 `0.2.0` 和 ABI `1.0`。完整引擎额外调用 `attention.qli_cp8.run_qli_cp8_for_layer`、`attention.long_consumer.project_indexed`、`fused_layer.bind_c1_consumer_context`。组描述符构造还传 `stage1_kinds`、`consumer_weights`，组发射传 `consumer_context`。仅把新模块复制进旧包仍会失败。[静态检查器](../hybridinfer/backends/vllm_ascend/ascend950/compat.py)读取插件实际用到的导入、算子延迟导出表和两处调用的关键字。检查不加载驱动，无法证明二进制、数值和设备时序正确。
+这些版本均声明 `0.2.0` 和 ABI `1.0`。完整引擎额外调用 `attention.qli_cp8.run_qli_cp8_for_layer`、`attention.long_consumer.project_indexed`、`fused_layer.bind_c1_consumer_context`。组描述符构造还传 `stage1_kinds`、`consumer_weights`，组发射传 `consumer_context`。仅把新模块复制进旧包仍会失败。[静态检查器](../hybridinfer/backends/vllm_ascend/ascend950/compat.py)读取插件实际用到的导入、算子延迟导出表和两处调用的关键字。检查不加载驱动，无法证明二进制、数值和设备时序正确。
 
 ## 2. 引擎和算子的分工
 
@@ -25,7 +26,7 @@ HybridInfer 通过 `model="ds41", backend="vllm-ascend", mode="engine"` 启动�
 | HybridInfer | [统一工厂](../hybridinfer/core/factory.py)、[控制器](../hybridinfer/backends/vllm_ascend/ascend950/engine.py) | 校验模型、容量、请求、版本，创建和释放引擎，将引擎返回包转换成 token、缓存命中数和时延 |
 | vLLM 0.35.0 | [LLMEngine](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/v1/engine/llm_engine.py) | 处理输入和采样参数、调度、KV 页、前缀复用、进程通信及请求取消 |
 | vLLM-Ascend | [Worker V2](https://github.com/HiC4Sh1e/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/worker/v2/decode_specialization.py)、[模型执行器](https://github.com/HiC4Sh1e/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/vllm_ascend/models/deepseek_v41/low_latency/executor.py) | 权重加载与打包、图捕获、元数据更新、目标与草稿模型、跨层融合、DSpark 验证 |
-| dsv41_kernels | [六组算子](https://github.com/HiC4Sh1e/ascend-dsv41-kernels/tree/ebcaa045d20c26459905b32e46478d03c4ae1f91/src/dsv41_kernels) | Attention、MoE、Engram、跨层融合、投机解码、UbMem 通信。调用方拥有权重、临时区、通信窗口和图的生命周期 |
+| dsv41_kernels | [六组算子](https://github.com/HiC4Sh1e/ascend-dsv41-kernels/tree/6c293e996687e56f7deac5209aae749a43646106/src/dsv41_kernels) | Attention、MoE、Engram、跨层融合、投机解码、UbMem 通信。调用方拥有权重、临时区、通信窗口和图的生命周期 |
 
 ### 一次请求如何经过两条计算路径
 
@@ -39,40 +40,34 @@ HybridInfer 通过 `model="ds41", backend="vllm-ascend", mode="engine"` 启动�
 
 ## 3. 准备可复现的依赖
 
-在独立环境中使用 Python 3.12、目标设备对应的 CANN 9.3、torch、torch-npu、Triton Ascend、CannBotDSL 和 vLLM 0.35.0。下列命令从 HybridInfer 根目录运行。默认方案只依赖用户给出的两个仓库。准备脚本创建新的 Git worktree，不改动上游工作区。重复执行时使用新的输出目录。
+以下从 HybridInfer 根目录执行。先在本地取回源码并检查导入、Track F 关键字、C2 参数和 `ui32` 绑定。使用 `git submodule update --init` 读取主仓记录的提交，避免使用 `--remote` 跟随浮动分支。
 
 ```bash
-export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
-git clone --single-branch -b feat/dsv41-low-latency-tp8 https://github.com/HiC4Sh1e/vllm-ascend.git ../va-src
-git clone https://github.com/HiC4Sh1e/ascend-dsv41-kernels.git ../dk-src
-python benchmarks/prepare_vllm_ds41.py ../va-src ../dk-src ../va-track --kernel-dest ../dk-track --mx
-python -m hybridinfer.backends.vllm_ascend.ascend950.compat ../va-track ../dk-track
-export VA="$PWD/../va-track" DK="$PWD/../dk-track"
+git submodule update --init third_party/vllm-ascend third_party/ascend-dsv41-kernels
+python -m hybridinfer.backends.vllm_ascend.ascend950.compat third_party/vllm-ascend third_party/ascend-dsv41-kernels
+export VA="$PWD/../va-run" DK="$PWD/../dk-run"
+python -m benchmarks.prepare_vllm_ds41 "$VA" --kernel-dest "$DK"
 ```
 
-- `--kernel-dest` 在新的算子副本上应用[边界 MoE 补丁](../tools/vllm_ascend/ascend950/dsv41-kernels-track-f.patch)。把下一层 QKV 的同步标志集中在 `sync_contract`，沿用编号 13。边界层在 W4B 构造时显式选择跳过 mHC，无需重建规格对象。去掉此选项可使用原版 `ebcaa045`，此时应将 `DK` 指向该版本的干净检出目录。
-- `--mx` 针对缺少 `tile_kernels.quant` 的环境。仅在模块缺失且没有已打包输入的 6 行目标 QKV 路径，使用 [torch_npu 动态 MX 量化](../tools/vllm_ascend/ascend950/vllm-ascend-ds41-mx.patch)，把每行 160 个尺度字节重排成 80 个 int16。其他形状和缺失依赖会报错。已经提供原生 `tile_kernels` 时可以省略。该补丁的数值一致性需要单独验证。
+[准备脚本](../benchmarks/prepare_vllm_ds41.py)在新路径创建独立 Git 工作树，子模块保持干净。预期输出为 `source=pinned`、`profile=qli_cp8`、`compatible=true`、`imports=75` 和 `c2_patch=false`。以下选项在准备时选定，重跑请更换输出路径。
 
-若要使用完整分支的 QLI-CP8 和 C1 融合，另取原作者的扩展算子版本。两个方案选一个安装到独立环境。
+- 已安装原生 `tile_kernels.quant` 时可直接使用上面的命令。缺少它时追加 `--mx`，仅对缺少打包输入的 6 行目标 QKV 使用 [torch_npu 动态 MX 量化](../tools/vllm_ascend/ascend950/vllm-ascend-ds41-mx.patch)。该回退需要独立核对输出。
+- [直调图](VLLM-ASCEND-MODEL.md)追加 `--direct-graphs`，限制尾部折叠只在实际末层发生。整引擎原版对照省略此项。记录两组各自开启的选项。
+- 复现旧环境时，`--profile track_f` 使用 `ebcaa045`，并应用[边界 MoE 补丁](../tools/vllm_ascend/ascend950/dsv41-kernels-track-f.patch)。`--profile qli_cp8` 使用 `208b2fce`，需配合 `--kernel-dest` 在副本应用[历史 C2 和 ui32 补丁](../tools/vllm_ascend/ascend950/dsv41-kernels-c2.patch)。这两个模式都需要完整 Git 历史。旧的三路径调用 `PLUGIN KERNELS DEST` 仍默认 `track_f`，显式指定 `--profile pinned` 可检查两个传入的提交。
 
-```bash
-git clone --single-branch -b ascendc https://github.com/linfeng-yuan/ascend-dsv41-kernels.git ../dk-cp8
-git -C ../dk-cp8 checkout --detach 208b2fce96e35efc4bd0bccdf56547b6b6b9607a
-python benchmarks/prepare_vllm_ds41.py ../va-src ../dk-cp8 ../va-cp8 --profile qli_cp8 --kernel-dest ../dk-cp8-run --mx
-export VA="$PWD/../va-cp8" DK="$PWD/../dk-cp8-run"
-make -C "$DK/ascendc" -j8 install
-```
-
-在已配置好依赖的 950DT 构建环境里编译插件。适配不同芯片时核实对应的 SOC_VERSION。AscendC 的动态库位于源码包内，示例通过源码路径加载，避免构建 wheel 时遗漏。
+在独立的 Ascend 950DT 构建环境中准备 Python 3.12、CANN 9.3、配套的 torch 与 torch-npu、Triton Ascend、CannBotDSL 和 vLLM 0.35.0。以下构建以默认组合为例。编译插件时还要访问它[自身声明的 CATLASS 子模块](https://github.com/HiC4Sh1e/vllm-ascend/blob/2fc94e5c3884358dd86bd8907a4b72ee0dcf17b1/.gitmodules)，请在新插件工作树内初始化。按实际芯片选择 `SOC_VERSION`，保留 CANN 设置的 Python 搜索路径。`--require-aot` 在动态库缺失或签名数量不符时直接失败。
 
 ```bash
 export SOC_VERSION=ascend950dt_9582 COMPILE_CUSTOM_KERNELS=1
+make -C "$DK/ascendc" -j8 install
+git -C "$VA" submodule update --init csrc/third_party/catlass
 python -m pip install --no-deps -e "$VA"
 export PYTHONPATH="$PWD:$VA:$DK/src${PYTHONPATH:+:$PYTHONPATH}"
 python -m hybridinfer.backends.vllm_ascend.ascend950.compat "$VA" "$DK"
+python benchmarks/check_vllm_ds41_kernels.py --require-aot
 ```
 
-使用 `qli_cp8` 和 `--kernel-dest` 时，[C2 建图参数补丁](../tools/vllm_ascend/ascend950/dsv41-kernels-c2.patch)只在副本上生效。上游 C1 长序列新增 Gather 工作区，C2 的发布内核仍只暴露 11 个重索引参数。C2 内联路径跳过前三个查询参数后只传 11 项，不将 C1 专属工作区传入。补丁还把 AscendC 的 `ui32` 视图映射到 `torch.uint32`。完成可选 AOT 构建后，运行 `python benchmarks/check_vllm_ds41_kernels.py` 逐个检查 C++ 签名和 C1/C2 编译入口。该检查不发射 NPU 内核。
+最后一条命令读取已编译的 156 个 AscendC 签名并编译 26 组 C1/C2 参数组合，不发射 NPU 内核。旧 `track_f` 无此 AOT 库，不执行 `make` 和 AOT 检查。更新子模块后需重新准备工作树、编译并确认当前进程加载的 `vllm_ascend` 和 `dsv41_kernels` 路径。已经运行的进程不会自动切换依赖。
 
 ## 4. 使用
 

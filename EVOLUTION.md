@@ -1,5 +1,9 @@
 # HybridInfer 演进记录
 
+## 2026-12-31 · 固定 vLLM-Ascend 插件与算子
+
+将 `third_party/vllm-ascend` 固定到 `2fc94e5`，`third_party/ascend-dsv41-kernels` 固定到 [6c293e9](https://github.com/HiC4Sh1e/ascend-dsv41-kernels/tree/6c293e996687e56f7deac5209aae749a43646106)。子模块默认保留长上下文 QLI-CP8。算子已有 C2 参数修正，并回移 `ui32` 绑定。历史补丁只用于复现旧版本。新增导入和版本检查，隔离新版 Resident BS1。Linux CPU 验证通过 156 个签名、26 组编译配置和 235 项算子测试。见[依赖复测](benchmarks/DS41-DEPENDENCIES.md)和[构建方式](docs/VLLM-ASCEND.md)。
+
 ## 2026-12-30 · 候选键两行验证和 B1 预填分块
 
 单请求依赖更新至 [TPOT41 aeb877d](https://github.com/HiC4Sh1e/tpot41/commit/aeb877d25baa3c81a566b370575fb8c9cb900557)。正式候选键工作区从每卡 29 MiB 降到 11 MiB。候选预填按选中块数分组，一次最多 16 行。旧六行打包与五核单图脚本已由四核双图替代，诊断改为按卡核对两行键值，区分验证器已提交和回滚的位置。

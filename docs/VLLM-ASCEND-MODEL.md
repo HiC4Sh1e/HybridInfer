@@ -59,7 +59,7 @@
 
 ## 如何验证
 
-按[依赖配对与构建](VLLM-ASCEND.md)准备 `track_f` 或 `qli_cp8`，使用独立环境。以下从 HybridInfer 根目录执行。环境中需包含插件和配套算子源码路径。
+按[依赖配对与构建](VLLM-ASCEND.md)准备默认 `pinned` 组合，使用独立环境。它提供完整的 `qli_cp8` 接口。以下从 HybridInfer 根目录执行。环境中需包含插件和配套算子源码路径。
 
 ```bash
 export PYTHONPATH="$PWD:$VA:$DK/src${PYTHONPATH:+:$PYTHONPATH}"
@@ -147,11 +147,12 @@ finally:
 
 ### 配套软件与复测
 
-请使用单独的工作树。下列命令在已安装 HybridInfer 或设置好根目录 PYTHONPATH 后执行。插件和算子源目录指已有本地 Git 克隆，输出目录需为新路径。按[插件构建说明](VLLM-ASCEND.md)安装编译产物并加载厂商算子环境。
+从 HybridInfer 根目录准备子模块和独立工作树，`VA`、`DK` 使用尚不存在的输出路径。示例适用于没有 `tile_kernels.quant` 的六行验证环境。按[插件构建说明](VLLM-ASCEND.md)安装编译产物并加载厂商算子环境。
 
 ```bash
-python -m benchmarks.prepare_vllm_ds41 "$VA_SRC" "$DK_SRC" "$VA" \
-    --profile qli_cp8 --kernel-dest "$DK" --mx --direct-graphs
+git submodule update --init third_party/vllm-ascend third_party/ascend-dsv41-kernels
+export VA="$PWD/../va-direct" DK="$PWD/../dk-direct"
+python -m benchmarks.prepare_vllm_ds41 "$VA" --kernel-dest "$DK" --mx --direct-graphs
 ```
 
 新增的[末层条件修正](../tools/vllm_ascend/ascend950/vllm-ascend-ds41-tail.patch)仅作用于指定的插件副本。捕获期间输出头可延迟到目标网络尾部处理，但仅实际末层可触发尾部折叠。同步 Engram 查询在捕获流内完成，不再对预填使用的辅助流插入等待。

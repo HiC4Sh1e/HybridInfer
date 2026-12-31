@@ -18,10 +18,43 @@ def _constant(tree, key):
     return None
 
 
+def _cp8_errors(kernels):
+    # ABI 1.0 is also advertised by revisions with a C1 workspace in C2 or
+    # an incomplete AOT type table. Neither error shows up in Python imports.
+    source = kernels / "attention" / "source_cache.py"
+    loader = kernels / "_internal" / "ascendc.py"
+    errors = []
+    if not source.is_file():
+        errors.append("attention.source_cache")
+    else:
+        for node in ast.walk(_read(source)):
+            if not isinstance(node, ast.Assign) or not any(
+                    isinstance(t, ast.Name) and t.id == "reindex_specs" for t in node.targets):
+                continue
+            value = node.value
+            if (isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Slice)
+                    and isinstance(value.value, ast.Name) and value.value.id == "all_specs"
+                    and value.slice.upper is None):
+                errors.append("C2 reindex expects 11 arguments (exclude the C1 workspace)")
+    if not loader.is_file() or not any(
+            isinstance(key, ast.Constant) and key.value == "ui32" and ast.unparse(value) == "torch.uint32"
+            for node in ast.walk(_read(loader)) if isinstance(node, ast.Dict)
+            for key, value in zip(node.keys, node.values)):
+        errors.append("AscendC ui32 -> torch.uint32")
+    return errors
+
+
 def audit(plugin, kernels):
     """Check lazy exports as well as the caller's Track F keyword contract."""
     plugin, kernels = Path(plugin), Path(kernels)
     low = plugin / "models" / "deepseek_v41" / "low_latency"
+    abi = _constant(_read(kernels / "abi.py"), "ABI_VERSION")
+    if (low / "resident.py").is_file() and (low / "ops.py").is_file():
+        # The new facade can resolve its own operators, but the vLLM 0.35
+        # adapter still relies on the earlier Worker V2 and Track F bindings.
+        return dict(abi=abi, profile="resident_bs1", imports=0, compatible=False,
+                    missing=["Resident BS1 uses a different adapter. Use the pinned Worker V2 / "
+                             "QLI-CP8 plugin from docs/VLLM-ASCEND.md"])
     sources = [low / (s + ".py") for s in (
         "__init__", "attention", "engram", "executor", "fused_layer", "moe", "runtime", "spec_decode")]
     sources += [plugin / "distributed" / "ubmem_comm.py",
@@ -65,12 +98,13 @@ def audit(plugin, kernels):
             allowed = {arg.arg for arg in (*args.args, *args.kwonlyargs)}
             if args.kwarg is None:
                 missing.extend(name + "." + k for k in sorted(calls[name] - allowed))
-    abi = _constant(_read(kernels / "abi.py"), "ABI_VERSION")
     if abi != "1.0":
         missing.append("dsv41_kernels.ABI_VERSION=1.0")
     if set(calls) != {"build_fused_group_descriptor", "launch_fused_decode_group"}:
         missing.append("Track F calls")
     cp8 = any(mod.endswith(".qli_cp8") for mod, _ in required)
+    if cp8 and (kernels / "attention" / "qli_cp8.py").is_file():
+        missing.extend(_cp8_errors(kernels))
     return dict(abi=abi, profile="qli_cp8" if cp8 else "track_f", imports=len(required),
                 missing=missing, compatible=not missing)
 

@@ -6,3 +6,11 @@
 	path = third_party/tpot41-batch
 	url = https://github.com/HiC4Sh1e/tpot41.git
 	branch = release/hybridinfer-batch
+[submodule "third_party/vllm-ascend"]
+	path = third_party/vllm-ascend
+	url = https://github.com/HiC4Sh1e/vllm-ascend.git
+	branch = feat/dsv41-low-latency-tp8
+[submodule "third_party/ascend-dsv41-kernels"]
+	path = third_party/ascend-dsv41-kernels
+	url = https://github.com/HiC4Sh1e/ascend-dsv41-kernels.git
+	branch = release/hybridinfer-ds41

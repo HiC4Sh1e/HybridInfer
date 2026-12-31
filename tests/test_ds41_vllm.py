@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
+from benchmarks import prepare_vllm_ds41 as prepare
 from hybridinfer import available_backends, create
 from hybridinfer.backends.vllm_ascend.ascend950 import compat, engine
 
@@ -228,4 +229,64 @@ class KernelContract(unittest.TestCase):
         (root / "attention/qli_cp8.py").write_text("def run_qli_cp8_for_layer(): pass\n")
         impl.write_text(impl.read_text().replace("launch_fused_decode_group(x)",
                                                 "launch_fused_decode_group(x, *, consumer_context)"))
+        source = root / "attention/source_cache.py"
+        source.write_text("reindex_specs = all_specs[3:]\n")
+        (root / "_internal").mkdir()
+        loader = root / "_internal/ascendc.py"
+        loader.write_text('dtypes = {"ui32": torch.int32}\n')
+        report = compat.audit(root, root)
+        self.assertFalse(report["compatible"])
+        self.assertIn("C2 reindex", report["missing"][0])
+        self.assertIn("ui32", report["missing"][1])
+        source.write_text("reindex_specs = all_specs[3:14]\n")
+        self.assertEqual(compat.audit(root, root)["missing"], ["AscendC ui32 -> torch.uint32"])
+        loader.write_text('dtypes = {"ui32": torch.uint32}\n')
         self.assertTrue(compat.audit(root, root)["compatible"])
+
+    def test_resident_facade_is_not_the_worker_v2_adapter(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            low = root / "models/deepseek_v41/low_latency"
+            low.mkdir(parents=True)
+            (low / "ops.py").touch()
+            (low / "resident.py").touch()
+            (root / "abi.py").write_text('ABI_VERSION = "1.0"\n')
+            report = compat.audit(root, root)
+            self.assertEqual(report["profile"], "resident_bs1")
+            self.assertFalse(report["compatible"])
+            self.assertIn("Worker V2", report["missing"][0])
+
+    def test_default_sources_and_legacy_cli(self):
+        args = prepare.parse_args(["new-va", "--kernel-dest", "new-dk", "--direct-graphs"])
+        self.assertEqual(args.profile, "pinned")
+        self.assertEqual(args.plugin.name, "vllm-ascend")
+        self.assertEqual(args.kernels.name, "ascend-dsv41-kernels")
+        self.assertEqual(args.dest, Path("new-va"))
+        self.assertTrue(args.direct_graphs)
+        old = prepare.parse_args(["va", "dk", "out"])
+        self.assertEqual((old.profile, old.plugin, old.kernels), ("track_f", Path("va"), Path("dk")))
+        self.assertEqual(prepare.parse_args(["out", "--profile", "qli_cp8"]).profile, "qli_cp8")
+
+    def test_reject_unpatched_legacy_cp8_and_mismatched_pin_before_worktree(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / ".git").mkdir()
+            with self.assertRaisesRegex(ValueError, "kernel-dest"):
+                prepare.prepare(base, base, base / "out", "qli_cp8")
+            with patch.object(prepare, "git", return_value="outdated") as git, self.assertRaisesRegex(
+                    ValueError, "submodule pins"):
+                prepare.prepare(base, base, base.parent / (base.name + "-out"), "pinned")
+            git.assert_called_once_with(base.resolve(), "rev-parse", "HEAD")
+
+    def test_pinned_gitlinks_and_source_contract(self):
+        args = prepare.parse_args(["out"])
+        if not (prepare.ROOT / ".git").exists():
+            self.skipTest("source archive without Git metadata")
+        for repo, revision in ((args.plugin, prepare.PLUGIN), (args.kernels, prepare.KERNELS["pinned"])):
+            path = repo.relative_to(prepare.ROOT).as_posix()
+            self.assertEqual(prepare.git(prepare.ROOT, "rev-parse", ":" + path), revision)
+        if not all((path / ".git").exists() for path in (args.plugin, args.kernels)):
+            self.skipTest("optional vLLM-Ascend submodules are not initialized")
+        report = compat.audit(args.plugin / "vllm_ascend", args.kernels / "src/dsv41_kernels")
+        self.assertTrue(report["compatible"], report["missing"])
+        self.assertEqual((report["profile"], report["imports"]), ("qli_cp8", 75))

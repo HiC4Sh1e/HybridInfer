@@ -25,6 +25,15 @@ python tools/check_tpot41.py batch
 
 检查脚本在两个独立进程内核对提交和 Python 加载位置，无需权重和 NPU。已有检出在更新主仓后重新执行 `git submodule update --init`。仅运行 CPU 后端或 vLLM-Ascend 时可以跳过两个 TPOT41 子模块。八卡运行需另行编译对应分支和准备权重，见[后端指南](docs/BACKENDS.md)。
 
+使用 vLLM-Ascend 时，按主仓记录的提交取回插件和算子。以下检查只读 Python 源码，无需挂载 NPU。
+
+```bash
+git submodule update --init third_party/vllm-ascend third_party/ascend-dsv41-kernels
+python -m hybridinfer.backends.vllm_ascend.ascend950.compat third_party/vllm-ascend third_party/ascend-dsv41-kernels
+```
+
+[准备独立工作树和编译算子](docs/VLLM-ASCEND.md) · [版本选择与兼容性复测](benchmarks/DS41-DEPENDENCIES.md)。当前使用 vLLM 0.35.0、插件 `2fc94e5` 和算子 `6c293e9`。新版 Resident BS1 单独保留用于移植。
+
 ## 默认性能策略
 
 - **单请求**使用 TPOT41 [fa1531f 的迁移版](https://github.com/HiC4Sh1e/tpot41/tree/aeb877d25baa3c81a566b370575fb8c9cb900557)。保留原生两行分工。每轮解码检查物理游标，达到 132096（用户上下文 128K）后，L24 收集一次本卡两行的候选键，供 L24、L28、L32、L36 分别重选。组内历史分片默认关闭。正式候选键工作区为每卡 11 MiB。[候选预填开关、回滚验证与实测](benchmarks/DS41-KEYS30.md)。[六档精度、TPOT、ITL、接受率和复现命令](benchmarks/DS41-MAIN29.md)。
